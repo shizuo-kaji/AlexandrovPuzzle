@@ -1,9 +1,11 @@
 import earcut from './vendor/earcut.js';
 import { OUTLINE, partitionCross } from './geometry.js';
+import { edgeLength } from './dimensions.js';
 import {
   add,
   area,
   containsPoint,
+  cross,
   dot,
   next,
   norm,
@@ -95,19 +97,25 @@ function linkOutline() {
   return loop;
 }
 
-function makeLinks(count) {
-  const rings = [
-    linkOutline(),
-    circle([-SETBACK, 0], HOLE).reverse(),
-    circle([SETBACK, 0], HOLE).reverse(),
-  ];
+function linkFaces(rings, openEnd) {
   const one = [...cap(rings, 0, true), ...cap(rings, 0.8)];
-  for (const r of rings)
-    strip(
-      one,
-      r.map((p) => [...p, 0]),
-      r.map((p) => [...p, 0.8]),
-    );
+  for (const r of rings) {
+    for (const [i, a] of r.entries()) {
+      const b = next(r, i);
+      if (a[0] === openEnd && b[0] === openEnd) continue;
+      const lo = [...a, 0], hi = [...b, 0], topA = [...a, 0.8], topB = [...b, 0.8];
+      one.push([lo, hi, topB], [lo, topB, topA]);
+    }
+  }
+  return one;
+}
+
+function linkEyes() {
+  return [-SETBACK, SETBACK].map((x) => circle([x, 0], HOLE).reverse());
+}
+
+function makeLinks(count) {
+  const one = linkFaces([linkOutline(), ...linkEyes()]);
   const tris = [],
     cols = Math.min(10, Math.ceil(Math.sqrt(count)));
   for (let i = 0; i < count; i++) {
@@ -283,12 +291,8 @@ function seamTasks(panels, targets, edge) {
   };
 }
 
-/** Rigid panels and removable TPU links, in two independently printable STLs. */
-export function createSnapKit(
-  model,
-  { edgeMm = 40, selected, seamPattern, seamPatterns, lang = 'en' } = {},
-) {
-  if (!(edgeMm >= 20 && edgeMm <= 60)) throw failure('square edge must be 20–60 mm');
+function snapLayout(model, { edgeMm = 40, selected, seamPattern, seamPatterns } = {}) {
+  edgeMm = edgeLength(edgeMm);
   const panels = buildPanels(model, edgeMm, selected),
     hinges = planHinges(panels);
   const active = selected == null ? null : new Set(selected);
@@ -316,23 +320,95 @@ export function createSnapKit(
       hingeLinks++;
     }
   }
+  return { panels, hinges, seams, hingeLinks, edgeMm };
+}
+
+function rigidPanels(panels, placePanel, name) {
+  const faces = panels.flatMap((panel) => {
+    const place = placePanel(panel);
+    return makePlate(panel.outline, panel.studs.map((m) => m.center))
+      .map((t) => t.map(place).reverse());
+  });
+  return binarySTL(faces, name + ' snap panels');
+}
+
+/** Rigid panels and removable TPU links, in two independently printable STLs. */
+export function createSnapKit(model, options = {}) {
+  const { panels, hinges, seams, hingeLinks, edgeMm } = snapLayout(model, options);
   // Looking down at the studded face, this orientation matches the paper PDF.
-  const tris = panels
-    .flatMap((p) =>
-      makePlate(
-        p.outline,
-        p.studs.map((m) => m.center),
-      ),
-    )
-    .map((t) => t.map(([x, y, z]) => [x, 4 * edgeMm - y, z]).reverse());
+  const bedPlacement = ([x, y, z]) => [x, 4 * edgeMm - y, z];
+  const { lang = 'en' } = options;
   const assemblySVG = placementDrawing(model.id, edgeMm, panels, hinges, seams, lang);
   return {
-    panels: binarySTL(tris, model.id + ' snap panels'),
+    panels: rigidPanels(panels, () => bedPlacement, model.id),
     links: makeLinks(hingeLinks + seams.count),
     assemblySVG,
     hingeLinks,
     seamLinks: seams.count,
     panelCount: panels.length,
+  };
+}
+
+// Both eyes keep their production shape on the stud shoulders. Only the
+// narrow neck bends around the common edge. Divide it into strips so the
+// rendered top and bottom surfaces follow the bend even at a 180° closure.
+const neckEnd = 1.55;
+function bendingLink() {
+  const outline = linkOutline(), eyes = linkEyes();
+  const ends = [-1, 1].flatMap((sign, i) =>
+    linkFaces([outline.filter(([x]) => sign * x >= neckEnd), eyes[i]], sign * neckEnd));
+  const section = (x) => {
+    const w = 1.35 + (neckEnd - 1.35) * Math.abs(x) / neckEnd;
+    return [[x, -w, 0], [x, w, 0], [x, w, 0.8], [x, -w, 0.8]];
+  };
+  const divisions = 12;
+  let previous = section(-neckEnd);
+  for (let i = 1; i <= divisions; i++) {
+    const nextRing = section(neckEnd * (2 * i / divisions - 1));
+    strip(ends, previous, nextRing);
+    previous = nextRing;
+  }
+  return ends;
+}
+
+function mountLink(link, stations, frames) {
+  const [left, right] = stations.map(({ panel, center, mouth }) => {
+    const place = frames.get(panel), seam = place([...mouth, 0]);
+    const base = place([...center, 0]);
+    return { seam, inward: unit(sub(base, seam)), out: unit(sub(place([...center, 1]), base)) };
+  });
+  const along = scale(left.inward, -1), across = unit(cross(left.out, along));
+  const rightAcross = unit(cross(right.out, right.inward));
+  const angle = Math.acos(Math.max(-1, Math.min(1, dot(left.out, right.out))));
+  // The lower face seats 0.2 mm above the printed plate, clear of the fillet.
+  const seat = PLATE + 0.2, arcLength = (seat + 0.4) * angle;
+  const map = ([x, y, z]) => {
+    const radius = seat + z;
+    // Only the narrow waist stretches to cover the extra arc length.
+    const waistFraction = Math.max(0, Math.min(1, (x + neckEnd) / (2 * neckEnd)));
+    const distance = x + arcLength * waistFraction;
+    if (distance <= 0)
+      return add(left.seam, add(scale(along, distance), add(scale(left.out, radius), scale(across, y))));
+    if (distance >= arcLength)
+      return add(right.seam, add(scale(right.inward, distance - arcLength), add(scale(right.out, radius), scale(rightAcross, y))));
+    const fraction = distance / arcLength, theta = angle * fraction;
+    const outward = add(scale(left.out, Math.cos(theta)), scale(along, Math.sin(theta)));
+    const widthDirection = unit(lerp(across, rightAcross, fraction));
+    return add(lerp(left.seam, right.seam, fraction), add(scale(outward, radius), scale(widthDirection, y)));
+  };
+  return link.map((face) => face.map(map));
+}
+
+export function assembledSnapParts(model, options, foldPanel, targetId) {
+  const { panels, hinges, seams } = snapLayout(model, options);
+  const frames = new Map(panels.map((panel) => [panel, foldPanel(panel.outline[0])]));
+  const installed = hinges.flatMap((hinge) => hinge.extra ? [hinge.chosen, hinge.extra] : [hinge.chosen]);
+  const closure = seams.tables.find((row) => row.target === targetId);
+  for (const { id } of closure.pairs) installed.push(seams.byId.get(id).chosen);
+  const link = bendingLink();
+  return {
+    'panels-rigid.stl': rigidPanels(panels, (panel) => frames.get(panel), model.id),
+    'links-TPU.stl': binarySTL(installed.flatMap((pair) => mountLink(link, pair, frames)), model.id + ' fitted TPU links'),
   };
 }
 

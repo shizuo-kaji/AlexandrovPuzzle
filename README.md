@@ -43,10 +43,14 @@ The crease definitions number the boundary vertices clockwise from the upper rig
 
 ## Design a sheet
 
-1. In **Pattern overlays**, select the patterns you want to build. The net shows their combined creases. For example, choose O1 and Q0 to make one sheet that folds into an octahedron or a flat quadrilateral.
+Open **Find by shape**, check the shapes you want to fold and select **Search**. The studio tries one original or mirrored pattern per shape and finds the smallest square edge supported by the print-in-place kit, from 20 to 300 mm in 0.1 mm steps. Ties favor fewer panels, then fewer hinges. Select **Use this design** to load the winning patterns and dimensions.
+
+1. In **Pattern overlays**, select the patterns you want to build. Use the **Mirror** checkbox on each card to reflect that pattern independently. C0 is symmetric. **Find by shape** always considers both orientations of each distinct pattern. For C, T and Q it considers 1 × 4 × 4 combinations.
 2. Switch **Assembly target** between the selected patterns and move the **Assembly** slider. Use **Edit creases** to try individual folds or display the seven pairs of matching seam letters A–G.
-3. In **Fabrication dimensions**, set the square edge to 20–60 mm. Intersections between creases divide the sheet into panels. Select **Minimum angle**, **Smallest panel** or **Closest vertices** to locate the corresponding feature on the net. Workshop warnings appear below 15°, 25 mm² and 3.2 mm, respectively.
-4. **Share** copies a link to your design, including the crease selection, target and dimensions. **Export** generates the fabrication files in your browser.
+3. In **Fabrication dimensions**, the square edge defaults to the minimum that fits print-in-place hinges for the current patterns and creases. For example, O1 + Q0 shows “≥ 39.8 mm”. Editing the pattern or its creases recalculates the minimum. You can also enter a custom size. Intersections between creases divide the sheet into panels. Select **Minimum angle**, **Smallest panel** or **Closest vertices** to locate the corresponding feature on the net. Workshop warnings appear below 15°, 25 mm² and 3.2 mm, respectively.
+4. In the **3D view**, select an assembly kit and switch between **Print layout** and **Assembled**. Print layout matches the orientation in the 3MF. Assembled shows the printed parts folded into the selected **Assembly target**. The print-in-place, magnet and snap kits also have a **Fit sample** view.
+5. Open **Advanced** beside the net to adjust the print-in-place hinge. Side clearance controls how tightly the pin fits, end gaps control play along the pin, and extra depth underneath leaves room for a sagging bridge. The panel gap controls the spacing between neighboring plates. The sample, full kit and minimum-size search all use your settings.
+6. **Share** copies a link with the crease selection, dimensions, print view and hinge settings. **Export** generates the fabrication files in your browser.
 
 ![Studio showing an octahedron and the shared crease pattern](images/studio-en.webp)
 
@@ -54,13 +58,29 @@ The crease definitions number the boundary vertices clockwise from the upper rig
 
 | Export | What to do with it |
 | --- | --- |
-| Paper net (PDF) | Print on A4 or Letter at 100%. Check the scale bar, cut the outer boundary and fold along the dashed lines. A combined net includes an extra page for each target showing which creases to fold and which edges to join. |
-| Folded model (STL) | Print the assembled shape with shallow grooves marking creases and joined edges. The flat Q models are 2.4 mm thick so that the pattern is visible on both sides. |
+| Paper net (PDF) | Print on A4 or Letter at 100%. Large templates span several sheets. Check the scale bar, match the registration marks and tape the sheets together, then cut the outer boundary and fold along the dashed lines. A combined net includes an extra page for each target showing which creases to fold and which edges to join. |
+| Folded model (STL or 3MF) | Print the assembled shape with shallow grooves marking creases and joined edges. The flat Q models are 2.4 mm thick so that the pattern is visible on both sides. |
+| Print-in-place hinge kit | Print the flat cross with the pins captured inside their hinges. Keep the parts together in the slicer and turn supports off. Hold the center of the three-panel sample and fold each outer tab separately to test the standard and compact hinges. Fold the sheet and tape the matching outer edges together. |
 | Tape hinge kit | Print the 1.2 mm panels flat, arrange them on the template, and bridge the hinge gaps with thin tape. |
 | Magnetic bridge kit | Fit disc magnets into the printed panels and sew matching magnets into short fabric bridges. The bridges detach so you can reopen the seams. |
 | Snap link kit | Print the studded panels in rigid filament and the links in flexible TPU. Snap the links over the studs indicated on the placement diagram. |
 
-Each kit ZIP contains the panel files, a full-size template and instructions in English and Japanese. Magnetic and snap kits include fit samples, placement diagrams and part counts. Try the sample with your printer and material before printing the full kit. Open **Build guide** for the assembly sequence.
+Under **Export → Assembly kit**, choose a joint and file format. The 3MF opens at actual size with all parts resting on the bed and rotated together to fit the smallest possible square footprint. The ZIP contains the STLs, full-size template and instructions in English and Japanese. Magnetic and snap kits also include placement diagrams. The print-in-place, magnetic and snap joints each have a fit sample you can download separately as a ZIP or 3MF. Open **Build guide** for the assembly sequence.
+
+The unsupported pin span is 3.4 mm on the standard hinge and 2.6 mm on the compact hinge. Both provide about 0.73 mm of space beneath the 2 mm pin. On the minimum five-shape sheet, 15 acute panel tips end in 0.8 mm flats.
+
+Direct downloads are available for the O1 + Q0 print-in-place kit with a 60 mm square edge. [Hinge sample (3MF)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/hinge-sample.3mf) · [Hinged sheet (3MF)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/O1-Q0-hinged-60mm.3mf) · [Kit with template and instructions (ZIP)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/O1-Q0-hinged-60mm.zip)
+
+**The smallest five-shape kit uses C0 + T0 + Q0 + P0 + O0 at a 72.1 mm square edge.** The search covers 256 pattern combinations, including mirrors. This sheet has 30 panels and 37 captive hinges. The 3MF opens rotated by about 41.43° and measures approximately 239.60 × 239.60 × 7.65 mm. [Hinged sheet (3MF)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-T0-Q0-P0-O0-hinged-72.1mm.3mf) · [Kit with template and instructions (ZIP)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-T0-Q0-P0-O0-hinged-72.1mm.zip)
+
+The three-panel sample uses the same hinge height as its model. [Sample for the five-shape kit (3MF)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/hinge-sample.3mf) · [Sample for C0 + T1 + P0 + O0 (3MF)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/hinge-sample-low.3mf)
+
+At a 150 mm square edge, all five targets (C0 + T0 + Q0 + P1 + O1) fit on one sheet with 37 panels and 50 captive hinges. The 3MF opens rotated by about 44.07° and measures 516.72 × 516.72 × 7.65 mm. The STL measures 443.8 × 593.8 mm with the cross aligned to the bed axes. [Hinged sheet (3MF)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-T0-Q0-P1-O1-hinged-150mm.3mf) · [Kit with tiled templates and instructions (ZIP)](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-T0-Q0-P1-O1-hinged-150mm.zip)
+
+| Combined patterns at 60 mm | Verified kit | Download |
+| --- | --- | --- |
+| C0 + T0 + Q0 + P1 + O1 (five shapes) | Tape kit with 37 panels. Of the 50 internal edge segments, 14 have too little mounting space for even the short print-in-place hinge. | [3MF](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-T0-Q0-P1-O1-tape-60mm.3mf) · [ZIP with templates](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-T0-Q0-P1-O1-tape-60mm.zip) |
+| C0 + Q0 + P1 + O1 (four shapes) | Print-in-place kit with 22 panels and 26 hinges. The exported panels were checked for intersections at 1% intervals throughout the fold into each shape. | [3MF](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-Q0-P1-O1-hinged-60mm.3mf) · [ZIP with templates](https://shizuo-kaji.github.io/AlexandrovPuzzle/models/C0-Q0-P1-O1-hinged-60mm.zip) |
 
 <img src="images/image1.jpg" height="150" alt="Hinged prototype in its flat and folded states"> <img src="images/image2.jpg" height="150" alt="Original 3D-printed prototypes assembled into different forms">
 

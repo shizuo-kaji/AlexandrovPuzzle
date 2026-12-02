@@ -2,7 +2,7 @@ import { guideSection } from './build-guide.js';
 import { icon } from './icons.js';
 import { strings } from './strings.js';
 
-const methods = ['paper', 'tape', 'magnet', 'snap', 'solid'];
+const methods = ['paper', 'hinge', 'tape', 'magnet', 'snap', 'solid'];
 function diagram(method, lang) {
   const ja = lang === 'ja',
     ink = '#443c33',
@@ -73,10 +73,10 @@ function diagram(method, lang) {
     '</svg>'
   );
 }
-export function renderGuide(container, lang, method, onChange, onBack) {
+export function renderGuide(container, lang, method, onChange, onBack, hingeSettings) {
   const t = (k) => strings[lang][k],
     ja = lang === 'ja',
-    section = guideSection(method, lang);
+    section = guideSection(method, lang, hingeSettings);
   const workshop = ja
     ? '最小内角15°、面積25 mm²、頂点間隔3.2 mmを工作上の目安にしています。寸法を大きくすると面積と間隔が増えます。角度を広げるには重ね方を変えます。磁石やボタンが入るかは、書き出す際に個々のパネルで確認します。'
     : 'The workshop guides are 15° for angles, 25 mm² for panel area and 3.2 mm between vertices. A larger square increases area and spacing. Change the overlay to widen an angle. Each magnetic or snap joint also needs room on its individual panel.';

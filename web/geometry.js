@@ -124,6 +124,7 @@ export function foldPanels(pattern, progress = 1, selectedIds) {
 }
 
 export const PATTERNS = Object.keys(chords).map(buildPattern);
+export const SHAPE_FAMILIES = [...'CTQPO'];
 
 function mirrorPattern(source) {
   // Retain vertex identity across all panels, crease axes, and labelled seams.

@@ -1,5 +1,6 @@
 import { foldPanels } from './geometry.js';
 import { prepareOverlay } from './geometry/overlay.js';
+import { createPrintRenderer } from './print-renderer.js';
 
 const TAU = Math.PI * 2;
 const EPS = 1e-7;
@@ -354,6 +355,9 @@ export function createViewport(canvas) {
     raf = 0,
     disposed = false;
   let width, height, ratio;
+  let printing = false, printMesh, drawPrint, savedFoldCamera;
+  let pendingPrintHome = false;
+  let pan = [0, 0];
   canvas.style.touchAction = 'none';
   canvas.style.cursor = 'grab';
   if (!canvas.hasAttribute('tabindex')) canvas.tabIndex = 0;
@@ -373,6 +377,13 @@ export function createViewport(canvas) {
     }
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
+    if (printing) {
+      if (printMesh) {
+        drawPrint ??= createPrintRenderer();
+        drawPrint(ctx, printMesh, cameraBasis(azimuth, elevation), width, height, ratio, zoom, pan);
+      }
+      return;
+    }
     if (!pose?.length) return;
     const camera = frame(pattern, pose, width, height, azimuth, elevation, zoom);
     drawShadow(ctx, pose, camera, width, height, shadow);
@@ -395,17 +406,44 @@ export function createViewport(canvas) {
     progress = clamp(at, 0, 1);
     active = selected == null ? undefined : new Set(selected);
     edges = panelEdges(pattern, active);
-    [azimuth, elevation] = homeCamera(pattern);
-    zoom = 1;
+    if (printing) savedFoldCamera = null;
+    else resetView();
     updatePose();
   }
   function resetView() {
-    [azimuth, elevation] = homeCamera(pattern);
+    const printHome = printMesh?.solid || printMesh?.assembled ? [-1.02, 0.55] : [-1.42, 0.93];
+    [azimuth, elevation] = printing ? printHome : homeCamera(pattern);
+    pan = [0, 0];
     zoom = 1;
     schedule();
   }
-  function zoomBy(factor) {
-    zoom = clamp(zoom * factor, 0.5, 2.5);
+  function zoomBy(factor, anchor = [0, 0]) {
+    const previous = zoom;
+    zoom = clamp(zoom * factor, 0.5, printing ? 32 : 2.5);
+    if (printing) pan = pan.map((p, i) => anchor[i] + (p - anchor[i]) * zoom / previous);
+    schedule();
+  }
+  function setPrintPreview(mesh, resetCamera = false) {
+    if (!printing) {
+      savedFoldCamera = [azimuth, elevation, zoom];
+      resetCamera = true;
+    }
+    printing = true;
+    printMesh = mesh;
+    pendingPrintHome ||= resetCamera;
+    if (pendingPrintHome && mesh) {
+      pendingPrintHome = false;
+      resetView();
+    }
+    else schedule();
+  }
+  function showFolding() {
+    if (!printing) return;
+    printing = false;
+    pendingPrintHome = false;
+    printMesh = undefined;
+    if (savedFoldCamera) [azimuth, elevation, zoom] = savedFoldCamera;
+    else resetView();
     schedule();
   }
   function orbit(dx, dy) {
@@ -414,7 +452,7 @@ export function createViewport(canvas) {
     schedule();
   }
   function pointerDown(e) {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && !(printing && e.button === 2)) return;
     pointers.set(e.pointerId, [e.clientX, e.clientY]);
     canvas.setPointerCapture(e.pointerId);
     canvas.style.cursor = 'grabbing';
@@ -423,11 +461,25 @@ export function createViewport(canvas) {
     const past = pointers.get(e.pointerId);
     if (!past) return;
     const next = [e.clientX, e.clientY];
-    if (pointers.size === 1) orbit((next[0] - past[0]) * 0.009, (next[1] - past[1]) * 0.009);
+    const dx = next[0] - past[0], dy = next[1] - past[1];
+    if (pointers.size === 1 && printing && (e.shiftKey || e.buttons === 2)) {
+      pan[0] += dx;
+      pan[1] += dy;
+      schedule();
+    } else if (pointers.size === 1) orbit(dx * 0.009, dy * 0.009);
     else if (pointers.size === 2) {
       const other = [...pointers].find(([id]) => id !== e.pointerId)[1];
       const dist = (p) => Math.hypot(p[0] - other[0], p[1] - other[1]);
-      if (dist(past) > 1 && dist(next) > 1) zoomBy(dist(next) / dist(past));
+      if (dist(past) > 1 && dist(next) > 1) {
+        const rect = canvas.getBoundingClientRect();
+        const anchor = [(past[0] + other[0]) / 2 - rect.left - rect.width / 2,
+          (past[1] + other[1]) / 2 - rect.top - rect.height * 0.49];
+        zoomBy(dist(next) / dist(past), anchor);
+        if (printing) {
+          pan[0] += dx / 2;
+          pan[1] += dy / 2;
+        }
+      }
     }
     pointers.set(e.pointerId, next);
   }
@@ -438,10 +490,21 @@ export function createViewport(canvas) {
   function wheel(e) {
     e.preventDefault();
     const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height || 400 : 1);
-    zoomBy(Math.exp(clamp(-pixels * 0.0015, -1, 1)));
+    const rect = canvas.getBoundingClientRect();
+    zoomBy(Math.exp(clamp(-pixels * 0.0015, -1, 1)),
+      [e.clientX - rect.left - rect.width / 2, e.clientY - rect.top - rect.height * 0.49]);
   }
   function key(e) {
     const step = 0.12;
+    if (printing && e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      if (e.key === 'ArrowLeft') pan[0] -= 24;
+      if (e.key === 'ArrowRight') pan[0] += 24;
+      if (e.key === 'ArrowUp') pan[1] -= 24;
+      if (e.key === 'ArrowDown') pan[1] += 24;
+      e.preventDefault();
+      schedule();
+      return;
+    }
     switch (e.key) {
       case 'ArrowLeft':
         orbit(-step, 0);
@@ -480,6 +543,7 @@ export function createViewport(canvas) {
     lostpointercapture: pointerUp,
     wheel,
     dblclick: resetView,
+    contextmenu: (event) => { if (printing) event.preventDefault(); },
     keydown: key,
   })) {
     canvas.addEventListener(type, handler, { signal, passive: false });
@@ -489,6 +553,8 @@ export function createViewport(canvas) {
   window.addEventListener('resize', schedule, { signal });
   return {
     setModel,
+    setPrintPreview,
+    showFolding,
     resetView,
     zoomBy,
     setOverlays(creases) {

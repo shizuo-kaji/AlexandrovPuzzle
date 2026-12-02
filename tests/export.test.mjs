@@ -2,28 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getPattern } from '../web/geometry.js';
 import { exportDesign } from '../web/export-design.js';
+import { unpack } from './archive-helpers.mjs';
 
 const patterns = ['O1', 'Q0'];
 const selections = Object.fromEntries(patterns.map((id) => [id, getPattern(id).creases.map((c) => c.id)]));
 const request = { format: 'kit', target: 'O1', patterns, selections, edgeMm: 60, lang: 'ja', paper: 'A4' };
 const decoder = new TextDecoder();
 
-async function unpack(blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer()),
-    data = new DataView(bytes.buffer),
-    files = {};
-  let offset = 0;
-  while (data.getUint32(offset, true) === 0x04034b50) {
-    const length = data.getUint32(offset + 18, true),
-      nameLength = data.getUint16(offset + 26, true);
-    const start = offset + 30 + nameLength;
-    files[decoder.decode(bytes.subarray(offset + 30, start))] = bytes.subarray(start, start + length);
-    offset = start + length;
-  }
-  assert.equal(data.getUint32(offset, true), 0x02014b50);
-  assert.equal(data.getUint32(bytes.length - 22, true), 0x06054b50);
-  return files;
-}
 for (const method of ['tape', 'magnet', 'snap']) {
   test(method + ' ships a complete kit for the initial two-target design', async () => {
     const { blob } = await exportDesign({ ...request, method });
@@ -48,4 +33,24 @@ test('a blank outline and incomplete targets can be exported as paper', async ()
   const partial = { ...request, format: 'solid', selections: { ...selections, O1: [] } };
   await assert.rejects(exportDesign(partial), /Incomplete/);
   assert.match(await (await exportDesign({ ...partial, format: 'pdf' })).blob.text(), /\/Count 3\b/);
+});
+
+test('switching preview targets or reloading mirrors preserves the printable hinge layout', async () => {
+  const ids = ['C0', 'Q0m', 'O1'];
+  const selected = Object.fromEntries(ids.map((id) => [id, getPattern(id).creases.map((c) => c.id)]));
+  const sheet = { ...request, method: 'hinge', patterns: ids, selections: selected, edgeMm: 80 };
+  const exportMesh = async (design) => (await unpack((await exportDesign(design)).blob))['panels-hinged.stl'];
+  const expected = await exportMesh({ ...sheet, target: 'C0' });
+  assert.deepEqual(await exportMesh({ ...sheet, target: 'O1', patterns: ['O1', 'C0', 'Q0m'] }), expected);
+});
+
+test('the kit 3MF keeps identical hardware when a different assembly target leads the shared design', async () => {
+  const otherTarget = { target: 'Q0', patterns: ['Q0', 'O1'] };
+  for (const method of ['tape', 'magnet', 'snap']) {
+    const model = async (overrides) => {
+      const { blob } = await exportDesign({ ...request, method, fileType: '3mf', ...overrides });
+      return (await unpack(blob))['3D/3dmodel.model'];
+    };
+    assert.deepEqual(await model(otherTarget), await model({}), method);
+  }
 });

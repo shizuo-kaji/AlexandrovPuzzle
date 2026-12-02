@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function inspectSTL(blob) {
+export async function inspectSTL(blob, { spherical = true } = {}) {
   assert.equal(blob.type, 'model/stl');
   const bytes = new DataView(await blob.arrayBuffer());
   const count = bytes.getUint32(80, true);
@@ -8,7 +8,7 @@ export async function inspectSTL(blob) {
   const edges = new Map(),
     parents = new Map(),
     points = new Map();
-  let volume = 0;
+  const faces = [];
   function root(key) {
     while (parents.get(key) !== key) key = parents.get(key);
     return key;
@@ -23,7 +23,7 @@ export async function inspectSTL(blob) {
     const normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     assert.ok(Math.hypot(...normal) > 1e-7, 'Degenerate triangle');
     assert.ok(Math.abs(Math.hypot(...readVector(0)) - 1) < 1e-5, 'Invalid normal');
-    volume += a.reduce((s, x, k) => s + x * normal[k], 0) / 6;
+    faces.push({ pts, volume: a.reduce((s, x, k) => s + x * normal[k], 0) / 6 });
     const keys = pts.map((p) => p.join(','));
     for (let k = 0; k < 3; k++) {
       points.set(keys[k], pts[k]);
@@ -42,14 +42,25 @@ export async function inspectSTL(blob) {
     assert.equal(owners.length, 2, 'Open or nonmanifold edge');
     assert.notEqual(owners[0], owners[1], 'Inconsistent triangle winding');
   }
-  const components = new Set([...points.keys()].map(root)).size;
-  assert.equal(points.size - edges.size + count, components * 2, 'Non-spherical shell');
-  assert.ok(volume > 0);
+  const groups = new Map();
+  for (const { pts, volume } of faces) {
+    const id = root(pts[0].join(','));
+    if (!groups.has(id)) groups.set(id, { faces: [], volume: 0, minZ: Infinity });
+    const group = groups.get(id);
+    group.faces.push(pts);
+    group.volume += volume;
+    group.minZ = Math.min(group.minZ, ...pts.map((p) => p[2]));
+  }
+  const shells = [...groups.values()], components = shells.length;
+  for (const shell of shells) {
+    assert.ok(shell.volume > 0, 'Inverted or empty shell');
+    assert.equal(shell.minZ, 0, 'Shell is not on the build plate');
+  }
+  if (spherical) assert.equal(points.size - edges.size + count, components * 2, 'Non-spherical shell');
   const coords = [...points.values()];
   const bounds = [0, 1, 2].map((i) => [
     Math.min(...coords.map((p) => p[i])),
     Math.max(...coords.map((p) => p[i])),
   ]);
-  assert.equal(bounds[2][0], 0, 'Base is not on the build plate');
-  return { count, components, bounds, points: coords };
+  return { count, components, bounds, points: coords, shells };
 }

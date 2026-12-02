@@ -1,5 +1,7 @@
 // Instructions use millimeters throughout. The 20 mm rule in each PDF also
 // checks the alignment template used by the three flat-printed kits.
+import { normalizeHingeSettings } from './hinge-settings.js';
+
 const en = {
   paper: {
     title: 'Fold a paper model',
@@ -17,12 +19,23 @@ const en = {
     materials: 'PLA, a 0.4 mm nozzle, thin flexible tape and the actual-size paper template.',
     steps: [
       'Print the PDF at 100% and check its 20 mm rule. The flat cross spans three square widths by four. Check that this footprint fits your bed. For separate print batches, keep track of each part on the template.',
-      'Slice the panel STL in millimeters, flat in the supplied layout. Start with 0.2 mm layers and the PLA profile for your printer. Panels are 1.2 mm thick with chamfered edges facing up. Try two adjacent plates and a short hinge first.',
+      'Open the panel STL or 3MF in your slicer at actual size and keep the supplied flat layout. Start with 0.2 mm layers and the PLA profile for your printer. Panels are 1.2 mm thick with chamfered edges facing up. Try two adjacent plates and a short hinge first.',
       'Flip the layout as a group so the smooth bed faces are up. Match the long arm and the asymmetric diagonals to the printed template. Center the plates in their outlines, keeping the designed gaps, nominally 3.2 mm.',
       'Bridge each internal gap with a strip of tape along its length on the smooth side. Stop each strip short of the corners so neighboring hinges can move. Flex the test hinge through the angle needed for your model.',
       'Follow one target’s simulation with the tape outside. Tape the seven matching A–G perimeter pairs from that target’s guide. To change forms, release the perimeter tape, lay the hinged sheet flat and fold the next crease set.',
     ],
     fit: 'If a hinge binds, restore the template spacing and reapply the strip without tension. The app flags angles under 15°, areas under 25 mm² and vertex spacing under 3.2 mm. The kit also checks the bevels and remaining panel width. Increase the square size or remove some creases if the plates are too small.',
+  },
+  hinge: {
+    title: 'Print the sheet with its hinges already assembled',
+    materials: 'One rigid filament such as PLA, an FDM printer and removable tape for the outer seams.',
+    steps: [
+      'Print the three-panel fit sample first. It has one standard hinge and one compact hinge at the shaft height of your design. Import the STL or 3MF as one object at 100% and keep it flat as supplied.',
+      'Start with a 0.4 mm nozzle, 0.2 mm layers and supports off. In the layer preview, check that each pin bridges between its end supports and that brim lines stay outside the hinge gaps.',
+      'Let the sample cool, lift all three panels together and hold the center panel. Fold each outer tab gently toward the raised hinges and reopen it. Once both turn freely and their supports stay attached, check the full sheet fits your bed and print it with the same settings.',
+      'Fold toward the raised hinges following the target diagram. Leave the other creases flat. Close the matching A–G outer edges with removable tape, then release the tape to try another shape.',
+    ],
+    fit: 'If the sample sticks, check bridge sag, extrusion flow and first-layer spread. Use Advanced to adjust the fit, then print another sample.',
   },
   magnet: {
     title: 'Make detachable magnetic bridges',
@@ -32,7 +45,7 @@ const en = {
       'Print the two-plate fit sample first. Use a 0.4 mm nozzle, 0.2 mm layers and the PLA profile, with pockets facing up. The plates are 2.0 mm thick. Each blind pocket is Ø4.3 mm and 1.1 mm deep.',
       'Dry-fit a disc. Mark one pole on a stack and separate the discs one at a time. Epoxy one disc in each panel pocket with the same pole exposed throughout. Seat the discs flush or slightly below the top and allow the epoxy to cure.',
       'Make a bridge from two layers of thin fabric, about 6 × 17 mm, with rounded ends. Stitch a closed pocket for one disc at each end, 11 mm center to center. Both ends must attract the plate magnets when the same face of the strip is down. Leave the fabric between the pockets flexible.',
-      'Test the bridge across the sample’s 4.4 mm gap. Fold the plates, reopen them and peel the bridge off by one end. Once the fit works, print the full panel STL flat. Print magnet-placement.svg at 100%, lay the socketed faces up on the map and join the two sockets with the same H number at each internal fold.',
+      'Test the bridge across the sample’s 4.4 mm gap. Fold the plates, reopen them and peel the bridge off by one end. Once the fit works, print the full set of panels flat. Print magnet-placement.svg at 100%, lay the socketed faces up on the map and join the two sockets with the same H number at each internal fold.',
       'Fold with the bridges outside. Find your target in the table on magnet-placement.svg. For each seam A–G, connect the two E-numbered perimeter sockets in that row. Perimeter fittings are planned for targets with every crease selected. Peel those bridges off and open the sheet to choose another target.',
       'Keep loose discs and magnetic parts out of children’s reach. Inspect the stitching and adhesive before each use. If someone may have swallowed a magnet, seek immediate medical attention.',
     ],
@@ -41,12 +54,12 @@ const en = {
   snap: {
     title: 'Fit removable TPU snap links',
     materials:
-      'PLA or PETG for the panels and TPU 95A for the links. Print the rigid and flexible STL files separately.',
+      'PLA or PETG for the panels and TPU 95A for the links. Print the rigid panels and flexible links separately using the matching material profile.',
     steps: [
       'Print the two rigid sample plates and one TPU link first. Use a 0.4 mm nozzle, 0.2 mm layers and the material profiles for your printer. Print flat as supplied, with studs up and supports off.',
       'Check the sample dimensions. The plates are 1.2 mm thick. Each stud rises 2.0 mm above its panel, with a Ø3.0 mm stem and Ø3.9 mm head. The link is 0.8 mm thick with two Ø3.3 mm holes on 9 mm centers.',
       'Press each eye over a stud until it seats beneath the head. Flex the sample toward a full fold, reopen it and lift one eye off while supporting the stud. If the fit is tight or loose, adjust the slicer’s hole compensation on the TPU link and retest at the original center spacing.',
-      'Print the full panel and link files in millimeters. Print snap-placement.svg at 100%. Arrange the panels stud-side up over their outlines, leaving the 2.8 mm gaps. Fit a link across each green line, including both pairs where a long fold has two links.',
+      'Print the full set of panels and links at actual size. Print snap-placement.svg at 100%. Arrange the panels stud-side up over their outlines, leaving the 2.8 mm gaps. Fit a link across each green line, including both pairs where a long fold has two links.',
       'Follow the simulation for a complete target with the links outside. For each seam A–G, read the two blue stud numbers in your target’s row on snap-placement.svg and link that pair. Perimeter fittings are planned for targets with every crease selected. To change shape, support each stud as you peel off the perimeter links, unfold the sheet and use the next target’s guide.',
     ],
     fit: 'The layout checks room for the studs and link eyes. If they do not fit, increase the square size or remove some creases and regenerate the files. Verify retention and release on the sample with your own filament before printing the full set.',
@@ -54,10 +67,10 @@ const en = {
   solid: {
     title: 'Print the finished form',
     materials:
-      'An FDM printer, PLA or PETG and a slicer. The STL is one fixed solid with recessed lines along the panel boundaries.',
+      'An FDM printer, PLA or PETG and a slicer. The folded model is one fixed solid with recessed lines along the panel boundaries.',
     steps: [
       'Select a complete assembly target and set the square size in millimeters. Play the fold to 100% and rotate the model to check the form. Additional selected crease patterns appear as grooves on its surface.',
-      'Import the finished STL at 100% in millimeters. It opens with a broad panel on the bed. Start with a 0.4 mm nozzle, 0.2 mm layers and your usual material profile. Inspect the first layer, the grooves and the overhangs in the slicer preview.',
+      'Import the finished 3MF at 100%, or select millimeters when importing the STL. It opens with a broad panel on the bed. Start with a 0.4 mm nozzle, 0.2 mm layers and your usual material profile. Inspect the first layer, the grooves and the overhangs in the slicer preview.',
       'Use a brim if the contact area needs more adhesion and add supports where the preview indicates unsupported overhangs. Print, let the bed cool and remove the model. The Q targets are two-sided, 2.4 mm thick reliefs of the flat folded form.',
     ],
     fit: 'The groove shoulders extend about 0.65 mm into each panel and narrow near small tips. If the slicer loses fine lines, increase the square size in the studio or reduce the overlays, then export again. The separate assembly kits provide movable hinges.',
@@ -81,12 +94,23 @@ const ja = {
     materials: 'PLA、0.4 mmノズル、薄くしなやかなテープ、原寸の型紙。',
     steps: [
       '型紙を100%で印刷し、20 mmの目盛りを確認します。十字形の外寸は正方形の一辺の横3倍・縦4倍です。造形台に収まるか確かめ、分けて印刷する場合は各部品の位置を型紙に控えます。',
-      'パネルSTLをmm単位で読み込み、配置を保って平置きします。まずPLA用の設定と積層0.2 mmで、隣り合う2枚を試し刷りします。厚さは1.2 mmで、角を落とした面が上になります。',
+      'パネルのSTLまたは3MFを原寸で読み込み、配置を保って平置きします。まずPLA用の設定と積層0.2 mmで、隣り合う2枚を試し刷りします。厚さは1.2 mmで、角を落とした面が上になります。',
       '配置全体を裏返して造形台に接していた平滑面を上にします。長い腕と左右非対称の斜線を型紙に合わせ、各パネルを輪郭の中央に置きます。パネル間のすき間は標準3.2 mmです。',
       '平滑面に、各すき間をまたいで折り線に沿うテープを貼ります。端を頂点の少し手前で止めると、隣のヒンジも動かせます。試した2枚を必要な角度まで折ってから、全体をつなぎます。',
       'テープ面を外側にして、目標の形のシミュレーションに沿って折ります。その形の図を見て A〜G の同じ文字の辺をテープで留めます。折り替えるときは外周だけをはがし、平らに戻します。',
     ],
     fit: '折りが固いときは型紙どおりのすき間を取り、テープを引っ張らずに貼り直します。画面の注意の目安は内角15°、面積25 mm²、頂点間隔3.2 mm未満です。キットの出力時には面取り後の幅も調べます。部品が小さすぎる場合は一辺を長くするか、折り線を減らします。',
+  },
+  hinge: {
+    title: 'ヒンジが組み付いたシートを一度に印刷する',
+    materials: 'PLAなどの硬質フィラメント1種類、FDMプリンター、外周を留めるためのはがせるテープ。',
+    steps: [
+      'まず3枚のパネルがつながった試験片を印刷します。標準ヒンジと短いヒンジが1個ずつあり、軸の高さは選択中の設計と同じです。STLまたは3MF全体を1個のオブジェクトとして原寸で読み込み、平置きの向きを保ちます。',
+      'ノズル径0.4 mm・積層0.2 mmを目安に、サポートをオフにします。スライス後のプレビューで、両方の軸が両端の支持部を橋渡しし、ヒンジのすき間にブリムが入っていないことを確かめます。',
+      '造形台が冷めたら3枚を一緒に外し、中央のパネルを持ちます。左右のつまみを片方ずつ、ヒンジの出っ張りがある側へそっと折って戻します。両方が滑らかに動き、軸の支持部が外れなければ、本体が造形台に収まることを確かめて同じ設定で印刷します。',
+      '選んだ形の図に沿って、出っ張りを内側にして折ります。他の形に使う折り線は平らに保ちます。外周の同じ記号 A〜G の辺をテープで留めます。折り替えるときは外周のテープをはがします。',
+    ],
+    fit: '試験片が固いときは、軸の垂れ、押出量、初層の広がりを確認します。詳細設定で寸法を調整して、試験片をもう一度印刷できます。',
   },
   magnet: {
     title: '布と磁石で着脱式のヒンジを作る',
@@ -105,7 +129,7 @@ const ja = {
   snap: {
     title: 'TPUリンクをボタンにはめる',
     materials:
-      'パネル用のPLAまたはPETGと、リンク用の硬度95AのTPU。硬い部品と柔らかい部品は別々のSTLで印刷します。',
+      'パネル用のPLAまたはPETGと、リンク用の硬度95AのTPU。硬いパネルと柔らかいリンクは、それぞれの材料に合わせて別々に印刷します。',
     steps: [
       'はじめに硬い試験片2枚とTPUリンク1本を印刷します。ノズル径0.4 mm・積層0.2 mmを目安に材料別の設定を使い、支え材をオフにして平置きします。パネルのボタンは上向きです。',
       '試験片の寸法を確かめます。パネル厚は1.2 mm。ボタンは根元の軸径3.0 mm、頭の最大径3.9 mm、パネル面からの高さ2.0 mmです。リンクは厚さ0.8 mmで、直径3.3 mmの穴が中心間隔9 mmで開いています。',
@@ -118,25 +142,32 @@ const ja = {
   solid: {
     title: '完成形を一体で印刷する',
     materials:
-      'FDMプリンター、PLAまたはPETG、スライサー。完成形STLにはパネルの境界が溝として入っています。',
+      'FDMプリンター、PLAまたはPETG、スライサー。完成模型にはパネルの境界が溝として入っています。',
     steps: [
       '目標の形の折り線をすべて選び、正方形の一辺をmm単位で指定します。組み立てを100%まで進め、回転して仕上がりの形を確認します。重ねたほかのパターンの折り線も表面に刻まれます。',
-      '完成形STLをmm単位・100%で読み込みます。広い面が造形台に接する向きで開きます。ノズル径0.4 mm・積層0.2 mmを目安に材料別の設定を使い、スライス後に最初の層、溝、張り出しを確認します。',
+      '完成模型の3MFを原寸で読み込みます。STLを使う場合は単位をmmにします。広い面が造形台に接する向きで開きます。ノズル径0.4 mm・積層0.2 mmを目安に材料別の設定を使い、スライス後に最初の層、溝、張り出しを確認します。',
       '接地面が小さい場合はブリムを付け、張り出しに支えが必要ならサポートを追加します。印刷後は造形台が冷めてから外します。平らな二重被覆四角形のQ系は、表裏に折り線のある厚さ2.4 mmの板として出力されます。',
     ],
     fit: '溝はパネル境界から片側約0.65 mmの幅を使い、小さい角では幅が狭くなります。スライス後に細い線が消える場合は、一辺を長くするか重ねる線を減らして再出力します。折って遊ぶ模型には、ヒンジを備えた組み立てキットを使います。',
   },
 };
 
-export function guideSection(method, lang = 'en') {
+export function guideSection(method, lang = 'en', hingeSettings) {
   const guide = (lang === 'ja' ? ja : en)[method];
   if (!guide) throw new RangeError('Unknown build method ' + method);
+  if (method === 'hinge') {
+    const { radialClearance, axialGap, bottomRelief, panelGap } = normalizeHingeSettings(hingeSettings);
+    const fit = lang === 'ja'
+      ? `軸径は2 mm、軸の横のすき間は片側 ${radialClearance} mm、受けの端のすき間は片側 ${axialGap} mmです。受けの穴は下向きに ${bottomRelief} mm深くしています。パネル間のすき間は ${panelGap} mmです。`
+      : `The 2 mm pin has ${radialClearance} mm of clearance on each side and a ${axialGap} mm gap at each end of the sleeve. The bore has ${bottomRelief} mm of extra depth below the shaft. The panels are spaced ${panelGap} mm apart. `;
+    return { ...guide, fit: fit + guide.fit };
+  }
   return guide;
 }
 
 export function instructionsText(method, lang, details = {}) {
   const jp = lang === 'ja',
-    guide = guideSection(method, lang);
+    guide = guideSection(method, lang, details.hingeSettings);
   const lines = ['Alexandrov Puzzle — ' + guide.title, ''];
   if (details.coupon) lines.push(jp ? '実寸の接合試験片' : 'Actual-size joint sample');
   const id = (p) => (typeof p === 'string' ? p : p?.id);
@@ -158,6 +189,7 @@ export function instructionsText(method, lang, details = {}) {
     lines.push('', jp ? '同梱の製作ファイル' : 'Fabrication files', ...details.files);
   const counts = [
     ['panelCount', 'パネル', 'Panels'],
+    ['hingeCount', '組み付け済みのヒンジ', 'Print-in-place hinges'],
     ['pocketCount', 'パネルの磁石用くぼみ', 'Panel pockets'],
     ['bridgeCount', '布のブリッジ', 'Fabric bridges'],
     ['magnetCount', '円板磁石の総数', 'Total discs'],

@@ -1,4 +1,5 @@
 import { OUTLINE, partitionCross } from './geometry.js';
+import { edgeLength } from './dimensions.js';
 import {
   add,
   sub,
@@ -68,8 +69,7 @@ function perimeterGroups(targets) {
 }
 
 function layout(model, { edgeMm = 40, selected, targets } = {}) {
-  const edge = Number(edgeMm);
-  if (!(edge >= 20 && edge <= 60)) throw new RangeError('Square edge must be between 20 and 60 mm.');
+  const edge = edgeLength(edgeMm);
   const ids = new Set(selected ?? model.creases.map((c) => c.id));
   const cells = partitionCross(model.creases.filter((c) => ids.has(c.id))).map((loop) =>
     loop.map((p) => scale(p, edge)),
@@ -194,14 +194,18 @@ function makePlate(tris, { outline, sockets }) {
   }
 }
 
-function kitFiles({ plates, edge, socketCount }, name) {
-  const tris = [];
-  for (const plate of plates) makePlate(tris, plate);
+function kitFiles({ plates, edge, socketCount }, name, foldPanel) {
   // The pocketed top is the exterior. Preserve PDF handedness as viewed from
   // above, rather than turning these plates over like the tape-hinge version.
-  const bed = tris.map((t) => t.map(([x, y, z]) => [x, 4 * edge - y, z]).reverse());
+  const bedPlacement = ([x, y, z]) => [x, 4 * edge - y, z];
+  const faces = plates.flatMap((plate) => {
+    const tris = [];
+    makePlate(tris, plate);
+    const place = foldPanel ? foldPanel(plate.outline[0]) : bedPlacement;
+    return tris.map((t) => t.map(place).reverse());
+  });
   return {
-    panels: binarySTL(bed, 'Alexandrov Puzzle ' + name + ' magnetic ribbon kit'),
+    panels: binarySTL(faces, 'Alexandrov Puzzle ' + name + ' magnetic ribbon kit'),
     panelCount: plates.length,
     pocketCount: socketCount,
     bridgeCount: socketCount / 2,
@@ -212,6 +216,10 @@ function kitFiles({ plates, edge, socketCount }, name) {
 export function createMagnetKit(model, options = {}) {
   const plan = layout(model, options);
   return { ...kitFiles(plan, model.id), assemblySVG: assemblyDiagram(plan, model.id) };
+}
+
+export function assembledMagnetPanels(model, options, foldPanel) {
+  return kitFiles(layout(model, options), model.id, foldPanel).panels;
 }
 
 export const createMagnetKitSTL = (model, options) => createMagnetKit(model, options).panels;

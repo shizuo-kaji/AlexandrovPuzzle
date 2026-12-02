@@ -2,9 +2,15 @@ import { ALL_PATTERNS, getPattern } from './geometry.js';
 import { createViewport, renderThumbnail } from './viewport.js';
 import { icon, applyIcons } from './icons.js';
 import { strings } from './strings.js';
-import { state, full, linesFor, overlayLayers, togglePattern, designURL, persist } from './design.js';
+import { DEFAULT_EDGE_MM, MAX_EDGE_MM, MIN_EDGE_MM } from './dimensions.js';
+import { searchHingeDesign, searchMinimumHingeEdge } from './optimize-client.js';
+import { state, full, linesFor, overlayLayers, togglePattern, applyHingeDesign, designURL, persist, libraryPatterns, setPatternMirror,
+  resolveMinimumEdge, setManualEdge, useMinimumEdge, setViewMode, isKitView, setKitPose, hasFitSample, fabricationRequest } from './design.js';
+import { DEFAULT_HINGE_SETTINGS, HINGE_SETTINGS, normalizeHingeSettings } from './hinge-settings.js';
+import { initStudioControls } from './studio-controls.js';
 import { analyzeNet } from './metrics.js';
 import { drawNet, highlightCrease, markMeasurement } from './net.js';
+import { prepareExport } from './prepare-export.js';
 
 const byId = (id) => document.getElementById(id);
 const t = (key) => strings[state.lang][key];
@@ -70,15 +76,16 @@ function play() {
   animation = requestAnimationFrame(advance);
   drawPlay();
 }
-let mirrors = state.model.id.endsWith('m');
 function drawPatternList() {
-  byId('mode-original').setAttribute('aria-pressed', String(!mirrors));
-  byId('mode-mirror').setAttribute('aria-pressed', String(mirrors));
   const list = byId('pattern-list');
   list.replaceChildren(
-    ...ALL_PATTERNS.filter((p) => p.id.endsWith('m') === mirrors).map((p) => {
-      const active = state.patterns.includes(p),
-        btn = document.createElement('button');
+    ...libraryPatterns().map((p) => {
+      const active = state.patterns.includes(p);
+      const base = p.id.replace(/m$/, ''), mirrored = p.id !== base;
+      const other = getPattern(mirrored ? base : base + 'm');
+      const card = document.createElement('div');
+      card.className = 'pattern-entry' + (active ? ' is-selected' : '');
+      const btn = document.createElement('button');
       btn.className = 'pattern-card';
       btn.dataset.pattern = p.id;
       btn.setAttribute('aria-pressed', String(active));
@@ -94,11 +101,48 @@ function drawPatternList() {
       btn.onclick = () => {
         togglePattern(p);
         refreshDesign();
-        byId('pattern-list')
-          .querySelector('[data-pattern=' + p.id + ']')
-          .focus({ preventScroll: true });
+        const next = list.querySelector('[data-pattern=' + p.id + ']') ||
+          list.querySelector('[data-pattern=' + other?.id + ']');
+        next?.focus({ preventScroll: true });
       };
-      return btn;
+      card.append(btn);
+      const options = document.createElement('div');
+      options.className = 'pattern-orientation';
+      card.append(options);
+      if (!other) {
+        options.textContent = t('symmetricPattern');
+        return card;
+      }
+      const label = document.createElement('label'), check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = mirrored;
+      check.dataset.mirrorFor = p.id;
+      const both = active && state.patterns.includes(other);
+      tooltip(check, (both ? p.id : base) + ' · ' + t('mirrorPattern'));
+      label.append(check, t('mirrorPattern'));
+      options.append(label);
+      check.onchange = () => {
+        setPatternMirror(p, check.checked);
+        if (active) refreshDesign();
+        else {
+          drawPatternList();
+          persist();
+        }
+        list.querySelector('[data-mirror-for=' + other.id + ']')?.focus({ preventScroll: true });
+      };
+      if (active && !both) {
+        const addBoth = document.createElement('button');
+        addBoth.className = 'add-counterpart';
+        addBoth.textContent = '+';
+        tooltip(addBoth, t('addCounterpart').replace('{id}', other.id));
+        addBoth.onclick = () => {
+          togglePattern(other);
+          refreshDesign();
+          list.querySelector('[data-pattern=' + other.id + ']').focus();
+        };
+        options.append(addBoth);
+      }
+      return card;
     }),
   );
 }
@@ -172,7 +216,7 @@ function stats() {
         .join(' · ')
     : '';
   byId('metric-note').hidden = !metrics.warnings.length;
-  byId('design-size').value = state.edge;
+  drawEdgeGuidance();
   byId('pattern-clear').textContent = t(state.patterns.length ? 'clear' : 'all');
 }
 function drawTargets() {
@@ -199,6 +243,92 @@ function drawTargets() {
   byId('play').disabled = !state.selected.size;
   byId('progress').disabled = !state.selected.size;
 }
+let printKey, previewController, printDimensions, printMessage, lastPrintMode;
+function drawViewLabels() {
+  const mode = state.viewMode, folding = mode === 'fold';
+  const hasTarget = folding || mode === 'solid' || state.kitPose === 'assembled';
+  byId('sim-card').dataset.view = mode;
+  tooltip(byId('model-canvas'), t(folding ? 'canvasHelp' : 'printCanvasHelp'));
+  byId('viewport-mode').value = mode;
+  byId('fold-controls').hidden = !folding;
+  byId('target-row').hidden = !hasTarget;
+  byId('kit-pose-row').hidden = !isKitView(mode);
+  byId('viewport-sample-row').hidden = !hasFitSample(mode);
+  for (const option of $all('input[name="kit-pose"]')) option.checked = option.value === state.kitPose;
+  const status = byId('viewport-status');
+  status.hidden = folding || !printMessage;
+  status.textContent = status.hidden ? '' : t(printMessage);
+  byId('model-canvas').setAttribute('aria-busy', String(!folding && printMessage === 'printPreviewLoading'));
+  const showCode = state.patterns.length > 0 && hasTarget;
+  byId('model-code').hidden = !showCode;
+  byId('model-code').nextElementSibling.hidden = !showCode;
+  if (showCode) byId('model-code').innerHTML = code(state.model.id);
+  if (folding) {
+    byId('model-name').textContent = !state.patterns.length ? t('blank') : full() ? family(state.model, true) : t('partial');
+  } else {
+    byId('model-name').textContent = printDimensions
+      ? printDimensions.map((mm) => mm.toLocaleString(state.lang, { maximumFractionDigits: 2 })).join(' × ') + ' mm'
+      : '';
+  }
+  byId('model-name').title = folding ? '' : t('printPreviewSize');
+}
+function updateViewport() {
+  if (state.viewMode === 'fold') {
+    if (printKey !== undefined) {
+      previewController?.abort();
+      printKey = lastPrintMode = undefined;
+      viewport.showFolding();
+    }
+    drawViewLabels();
+    return;
+  }
+  const { lang, paper, fileType, ...request } = fabricationRequest(state.viewSample);
+  const assembled = state.kitPose === 'assembled';
+  request.assembled = assembled;
+  const awaitingSize = !state.viewSample && state.edgeMode === 'auto' && minimumStatus === 'checking';
+  const key = JSON.stringify([request, awaitingSize]);
+  if (key === printKey) {
+    drawViewLabels();
+    return;
+  }
+  printKey = key;
+  previewController?.abort();
+  const controller = new AbortController();
+  previewController = controller;
+  const mode = state.viewMode + '-' + state.kitPose;
+  const resetCamera = mode !== lastPrintMode;
+  lastPrintMode = mode;
+  printDimensions = undefined;
+  viewport.setPrintPreview(null, resetCamera);
+  if ((state.viewMode === 'solid' || assembled) && !full()) {
+    printMessage = 'printPreviewIncomplete';
+    drawViewLabels();
+    return;
+  }
+  printMessage = 'printPreviewLoading';
+  drawViewLabels();
+  if (awaitingSize) return;
+  import('./print-preview.js')
+    .then(({ createPrintPreview }) => controller.signal.aborted ? null : createPrintPreview(request, controller.signal))
+    .then((mesh) => {
+      if (controller.signal.aborted || !mesh) return;
+      viewport.setPrintPreview(mesh, resetCamera);
+      printDimensions = mesh.dimensions;
+      printMessage = undefined;
+      drawViewLabels();
+    })
+    .catch((error) => {
+      if (controller.signal.aborted) return;
+      printMessage = error.name === 'RangeError' ? 'printPreviewFit' : 'printPreviewError';
+      drawViewLabels();
+    });
+}
+function chooseView(mode, sample = false) {
+  stop();
+  setViewMode(mode, sample);
+  updateViewport();
+  persist();
+}
 function drawPreview() {
   const { model, selected, overlays, edge, lang } = state;
   drawNet(byId('net-preview'), model, selected, overlayLayers(), edge, lang);
@@ -210,18 +340,13 @@ function drawPreview() {
     t('crease') +
     '</span>' +
     (overlays.length ? '<span><b class="overlay-line"></b>' + t('extra') + '</span>' : '');
-  byId('model-code').innerHTML = code(model.id);
-  byId('model-name').textContent = !state.patterns.length
-    ? t('blank')
-    : full()
-      ? family(model, true)
-      : t('partial');
-  byId('model-code').hidden = !state.patterns.length;
+  updateViewport();
   drawTargets();
   stats();
   document.querySelector('.range-ends span:last-child').textContent = t(full() ? 'folded' : 'partial');
 }
 function syncModel() {
+  updateMinimumForDesign();
   viewport.setModel(state.model, state.progress / 100, state.selected);
   viewport.setOverlays(overlayLayers().flatMap((p) => p.creases));
   setProgress(state.progress);
@@ -341,6 +466,7 @@ function drawEditor() {
   if (previous) content.querySelector(previous)?.focus({ preventScroll: true });
 }
 function changedFolds() {
+  updateMinimumForDesign();
   viewport.setCreases(state.selected);
   if (!state.selected.size) setProgress(0);
   drawPreview();
@@ -366,12 +492,181 @@ const formats = [
   ['solid', 'cube'],
   ['kit', 'layers'],
 ];
+function configureEdgeInput(input) {
+  input.min = MIN_EDGE_MM;
+  input.max = MAX_EDGE_MM;
+}
+let minimumKey, minimumController, minimumEdge, minimumStatus = 'empty';
+const isHingeExport = () => state.format === 'kit' && state.method === 'hinge';
+function drawEdgeGuidance() {
+  const messages = { empty: 'noHingeFolds', checking: 'checkingMinimum', none: 'noHingeSize', error: 'minimumError' };
+  const text = minimumStatus === 'ready'
+    ? t('hingeMinimum').replace('{size}', minimumEdge)
+    : t(messages[minimumStatus]);
+  const waitingForAuto = minimumStatus === 'checking' && state.edgeMode === 'auto';
+  for (const [field, context] of [['design-size', 'design'], ['edge-mm', 'export']]) {
+    const input = byId(field);
+    if (!input) continue;
+    const hint = byId(context + '-minimum');
+    if (hint.textContent !== text) hint.textContent = text;
+    input.min = context === 'export' && isHingeExport() && minimumStatus === 'ready' ? minimumEdge : MIN_EDGE_MM;
+    if (!input.matches(':focus') || !input.dataset.editing) input.value = waitingForAuto ? '' : state.edge;
+    input.placeholder = waitingForAuto ? '…' : '';
+    byId(context + '-use-minimum').hidden = minimumStatus !== 'ready' ||
+      (state.edgeMode === 'auto' && Number(input.value) === minimumEdge);
+  }
+  const download = byId('download-file');
+  if (download && !pendingExport) {
+    const hingeBlocked = isHingeExport() && (minimumStatus === 'checking' || minimumStatus === 'none' ||
+      (minimumStatus === 'ready' && Number(byId('edge-mm').value) < minimumEdge));
+    download.disabled = waitingForAuto || hingeBlocked || (state.format === 'solid' && !full());
+  }
+  const footprint = byId('panel-footprint');
+  if (footprint) {
+    const input = byId('edge-mm');
+    footprint.textContent = input.value && input.validity.valid ? panelFootprint(Number(input.value)) : '—';
+  }
+}
+async function updateMinimumForDesign() {
+  const patterns = ALL_PATTERNS.filter((p) => state.patterns.includes(p));
+  const selections = Object.fromEntries(patterns.map((p) => [p.id, linesFor(p).map((c) => c.id)]));
+  const hingeSettings = state.hingeSettings;
+  const key = JSON.stringify([selections, hingeSettings]);
+  if (key === minimumKey) return;
+  minimumKey = key;
+  minimumController?.abort();
+  minimumEdge = undefined;
+  if (!Object.values(selections).some((folds) => folds.length)) {
+    minimumStatus = 'empty';
+    return;
+  }
+  minimumStatus = 'checking';
+  const controller = new AbortController();
+  minimumController = controller;
+  try {
+    const result = await searchMinimumHingeEdge({ patterns: patterns.map((p) => p.id), selections, hingeSettings },
+      { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    minimumEdge = result;
+    minimumStatus = result === null ? 'none' : 'ready';
+    if (result !== null) resolveMinimumEdge(result);
+  } catch {
+    if (controller.signal.aborted) return;
+    minimumStatus = 'error';
+  }
+  minimumController = undefined;
+  drawPreview();
+  if (byId('editor-dialog').open) drawEditor();
+  persist();
+}
+function restoreMinimum() {
+  if (minimumStatus !== 'ready') return;
+  useMinimumEdge(minimumEdge);
+  clearReadyDownload();
+  drawPreview();
+  persist();
+}
+function panelFootprint(edge) {
+  const dimension = (squares) => (squares * edge).toLocaleString(state.lang, { maximumFractionDigits: 1 });
+  return dimension(3) + ' × ' + dimension(4) + ' mm';
+}
+const searchDialog = byId('search-dialog');
+let searchController, searchResult;
+
+function chosenShapes() {
+  return $all('#search-shapes input:checked').map((box) => box.value);
+}
+function updateSearchControls(message = '') {
+  const busy = Boolean(searchController), hasShapes = chosenShapes().length > 0;
+  byId('search-shapes').disabled = busy;
+  byId('search-progress').hidden = !busy;
+  byId('search-count').hidden = !busy;
+  byId('search-cancel').hidden = !busy;
+  byId('search-run').hidden = busy || Boolean(searchResult);
+  byId('search-run').disabled = !hasShapes;
+  byId('search-apply').hidden = !searchResult;
+  byId('search-result').hidden = !searchResult;
+  byId('search-status').textContent = hasShapes ? message : t('searchChoose');
+}
+function resetSearch(message) {
+  searchController?.abort();
+  searchController = undefined;
+  searchResult = undefined;
+  updateSearchControls(message);
+}
+byId('search-open').onclick = () => {
+  resetSearch();
+  showDialog(searchDialog);
+};
+searchDialog.addEventListener('close', () => resetSearch());
+byId('search-shapes').addEventListener('change', () => resetSearch());
+byId('search-cancel').onclick = () => {
+  resetSearch(t('searchCancelled'));
+  byId('search-run').focus();
+};
+byId('search-run').onclick = async () => {
+  const families = chosenShapes();
+  if (!families.length || searchController) return;
+  const controller = new AbortController();
+  searchController = controller;
+  const progress = byId('search-progress');
+  progress.removeAttribute('value');
+  byId('search-count').textContent = '';
+  updateSearchControls(t('searching'));
+  byId('search-cancel').focus();
+  try {
+    const result = await searchHingeDesign(families, {
+      hingeSettings: state.hingeSettings,
+      signal: controller.signal,
+      onProgress({ checked, total, phase, edgeMm }) {
+        if (controller.signal.aborted) return;
+        if (phase === 'fit') {
+          progress.removeAttribute('value');
+          byId('search-count').textContent = Number.isFinite(edgeMm) ? edgeMm + ' mm' : '';
+          byId('search-status').textContent = t('searchFit');
+        } else {
+          progress.max = total;
+          progress.value = checked;
+          byId('search-count').textContent = t('searchCount').replace('{checked}', checked).replace('{total}', total);
+        }
+      },
+    });
+    if (controller.signal.aborted) return;
+    searchResult = result;
+    if (result) {
+      byId('winning-patterns').textContent = result.patterns.join(' + ');
+      byId('winning-edge').textContent = result.edgeMm + ' mm';
+      byId('winning-size').textContent = result.sizeMm
+        .map((mm) => mm.toLocaleString(state.lang, { maximumFractionDigits: 2 }))
+        .join(' × ') + ' mm';
+      byId('winning-parts').textContent = t('searchPartCounts')
+        .replace('{panels}', result.panelCount).replace('{hinges}', result.hingeCount);
+    }
+    searchController = undefined;
+    updateSearchControls(t(result ? 'searchFound' : 'searchNone'));
+    byId(result ? 'search-apply' : 'search-run').focus();
+  } catch {
+    if (controller.signal.aborted) return;
+    resetSearch(t('searchError'));
+    byId('search-run').focus();
+  }
+};
+byId('search-apply').onclick = () => {
+  if (!searchResult) return;
+  applyHingeDesign(searchResult);
+  searchDialog.close();
+  refreshDesign();
+  keepPatternVisible();
+  toast(t('searchApplied'));
+};
 function exportNote() {
   if (state.format === 'solid')
     return !full()
       ? t('solidIncomplete')
       : t('solidNote') + (state.model.id.startsWith('Q') ? ' ' + t('qNote') : '');
-  if (state.format === 'kit') return t(state.method + 'Note');
+  if (state.format === 'kit')
+    return (state.kitPose === 'assembled' ? t('kitExportsFlat') + ' ' : '') +
+      t(state.method + 'Note') + ' ' + t(state.fileType === '3mf' ? 'kit3mfNote' : 'kitZipNote');
   if (!state.patterns.length)
     return state.lang === 'ja'
       ? '折り線を入れず、十字形の外周を原寸で出力します。'
@@ -379,8 +674,19 @@ function exportNote() {
   return t(state.overlays.length ? 'compositePDF' : full() ? 'pdfNote' : 'partialPDF');
 }
 function drawExport() {
+  clearReadyDownload();
   const disabled = state.format === 'solid' && !full();
+  const stlPackage = state.format === 'kit' ? 'ZIP' : 'STL';
+  const fileLabel = state.format === 'pdf' ? 'PDF' : state.fileType === '3mf' ? '3MF' : stlPackage;
   const modelIds = state.patterns.length ? state.patterns.map((p) => p.id).join(' + ') : t('blank');
+  const hasSample = state.format === 'kit' && hasFitSample(state.method);
+  const sampleFirst = hasSample && state.viewSample;
+  function downloadButton(sample, primary) {
+    const label = t(sample ? 'coupon' : sampleFirst ? 'downloadFullKit' : 'downloadFile').replace('{file}', fileLabel);
+    return '<button id="' + (sample ? 'coupon-download' : 'download-file') + '" class="' +
+      (primary ? 'btn primary' : 'text-btn coupon') + '"' + (!sample && disabled ? ' disabled' : '') + '>' +
+      (primary ? icon('download') : '') + label + '</button>';
+  }
   byId('export-content').innerHTML =
     dialogHead('export-title', t('design')) +
     '<div class="subhead">' +
@@ -403,16 +709,27 @@ function drawExport() {
       )
       .join('') +
     '</div>' +
-    '<div class="form-unit"><div class="field-row"><label for="edge-mm">' +
+    '<div class="form-unit">' +
+    (state.format !== 'pdf'
+      ? '<div class="field-row"><label for="file-type">' + t('fileType') +
+        '</label><select id="file-type"><option value="stl">' + stlPackage +
+        '</option><option value="3mf"' + (state.fileType === '3mf' ? ' selected' : '') +
+        '>3MF</option></select></div>'
+      : '') +
+    '<div class="field-row"><label for="edge-mm">' +
     t('unit') +
-    '</label><div><input type="number" min="20" max="60" step="0.1" id="edge-mm" required value="' +
+    '</label><div><input type="number" step="0.1" id="edge-mm" aria-describedby="export-minimum" required value="' +
     state.edge +
     '"><span class="unit">mm</span></div></div>' +
+    '<div class="edge-guidance"><span id="export-minimum" role="status"></span>' +
+    '<button class="text-btn" id="export-use-minimum" hidden>' + t('useMinimum') + '</button></div>' +
     (state.format === 'kit'
-      ? '<div class="field-row"><label for="joint-type">' +
+      ? '<div class="field-row"><label for="panel-footprint">' + t('panelFootprint') +
+        '</label><output id="panel-footprint" for="edge-mm">' + panelFootprint(state.edge) +
+        '</output></div><div class="field-row"><label for="joint-type">' +
         t('method') +
         '</label><select id="joint-type">' +
-        ['tape', 'magnet', 'snap']
+        ['hinge', 'tape', 'magnet', 'snap']
           .map(
             (m) =>
               '<option value="' +
@@ -426,7 +743,7 @@ function drawExport() {
           .join('') +
         '</select></div>'
       : '') +
-    (state.format !== 'solid'
+    (state.format === 'pdf' || (state.format === 'kit' && state.fileType !== '3mf')
       ? '<div class="field-row"><label for="paper-size">' +
         t('paper') +
         '</label><select id="paper-size"><option>A4</option><option' +
@@ -437,23 +754,24 @@ function drawExport() {
     '<p class="hint">' +
     exportNote() +
     '</p>' +
-    (state.format === 'kit' && state.method !== 'tape'
-      ? '<button class="text-btn coupon" id="coupon-download">' + t('coupon') + '</button>'
-      : '') +
-    '<p id="export-error" class="hint error" role="alert"></p><div class="bottom-action"><button id="download-file" class="btn primary"' +
-    (disabled ? ' disabled' : '') +
-    '>' +
-    icon('download') +
-    t('download') +
-    ' ' +
-    (state.format === 'pdf' ? 'PDF' : state.format === 'kit' ? 'ZIP' : 'STL') +
-    '</button></div>';
-  byId('edge-mm').addEventListener('input', (e) => {
+    (hasSample ? downloadButton(!sampleFirst, false) : '') +
+    '<p id="export-error" class="hint error" role="alert"></p><div class="bottom-action">' +
+    downloadButton(sampleFirst, true) + '</div>';
+  byId('file-type')?.addEventListener('change', (e) => {
+    state.fileType = e.target.value;
+    drawExport();
+    byId('file-type').focus();
+  });
+  const edgeInput = byId('edge-mm');
+  configureEdgeInput(edgeInput);
+  byId('export-use-minimum').onclick = restoreMinimum;
+  edgeInput.addEventListener('input', (e) => {
+    e.target.dataset.editing = '1';
     if (e.target.validity.valid) {
-      state.edge = Number(e.target.value);
+      setManualEdge(Number(e.target.value));
       drawPreview();
       persist();
-    }
+    } else drawEdgeGuidance();
     byId('export-error').textContent = '';
   });
   byId('paper-size')?.addEventListener('change', (e) => {
@@ -462,72 +780,99 @@ function drawExport() {
   });
   if (byId('joint-type'))
     byId('joint-type').onchange = (e) => {
-      state.method = e.target.value;
+      chooseView(e.target.value, state.viewSample);
       drawExport();
       byId('joint-type').focus();
     };
   if (byId('coupon-download')) byId('coupon-download').onclick = () => download(true);
   byId('download-file').onclick = () => download(false);
+  drawEdgeGuidance();
 }
-let exportWorker;
+let pendingExport, readyDownload;
+function clearReadyDownload() {
+  if (!readyDownload) return;
+  const { button, link, hint, url } = readyDownload;
+  link.replaceWith(button);
+  hint.remove();
+  readyDownload = undefined;
+  // Give a save already handed to the browser time to open the Blob.
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+function offerDownload({ blob, filename }, button) {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = filename;
+  link.className = button.className;
+  link.innerHTML = button.innerHTML;
+  const hint = document.createElement('p');
+  hint.className = 'hint';
+  hint.setAttribute('role', 'status');
+  hint.textContent = t('downloadReady');
+  byId('export-error').after(hint);
+  button.replaceWith(link);
+  readyDownload = { button, link, hint, url };
+  link.focus({ preventScroll: true });
+  // Browsers that require another user gesture can use this same visible link.
+  link.click();
+}
+byId('export-content').addEventListener('input', clearReadyDownload);
+byId('export-content').addEventListener('change', clearReadyDownload);
 byId('export-dialog').addEventListener('close', () => {
-  exportWorker?.terminate();
-  exportWorker = undefined;
+  pendingExport?.abort();
+  pendingExport = undefined;
+  clearReadyDownload();
 });
 async function download(couponOnly = false) {
-  if (exportWorker) return;
+  if (pendingExport) return;
   const input = byId('edge-mm');
   if (!couponOnly && !input.validity.valid) {
     byId('export-error').textContent = t('invalidSize');
     input.focus();
     return;
   }
-  const { model, patterns, edge: edgeMm, lang, paper, format, method } = state;
-  const request = {
-    target: model.id,
-    patterns: patterns.map((p) => p.id),
-    selections: Object.fromEntries(patterns.map((p) => [p.id, linesFor(p).map((c) => c.id)])),
-    format,
-    method,
-    edgeMm,
-    lang,
-    paper,
-    couponOnly,
-  };
-  const failed = (error) => {
-    exportWorker?.terminate();
-    exportWorker = undefined;
-    drawExport();
-    byId('export-error').textContent = t(
-      error.name === 'RangeError'
-        ? format === 'kit' && method !== 'tape'
-          ? 'kitFit'
-          : 'tooSmall'
-        : 'exportError',
-    );
-  };
+  const request = fabricationRequest(couponOnly);
+  const { edgeMm, lang, format, method } = request;
+  const controller = new AbortController();
+  pendingExport = controller;
+  clearReadyDownload();
+  const id = couponOnly ? 'coupon-download' : 'download-file';
+  byId(id).textContent = lang === 'ja' ? '準備中…' : 'Preparing…';
+  byId('export-content')
+    .querySelectorAll('input,select,button:not([data-close])')
+    .forEach((el) => (el.disabled = true));
   try {
-    exportWorker = new Worker(new URL('./export-worker.js', import.meta.url), { type: 'module' });
-    const exportButton = byId(couponOnly ? 'coupon-download' : 'download-file');
-    exportButton.textContent = lang === 'ja' ? '準備中…' : 'Preparing…';
-    byId('export-content')
-      .querySelectorAll('input,select,button:not([data-close])')
-      .forEach((el) => (el.disabled = true));
-    exportWorker.onerror = failed;
-    exportWorker.onmessage = async ({ data }) => {
-      if (data.error) {
-        failed({ name: data.error });
-        return;
-      }
-      const { saveBlob } = await import('./fabrication.js');
-      if (!byId('export-dialog').open) return;
-      saveBlob(data.blob, data.filename);
-      byId('export-dialog').close();
-      toast(t('exported'));
-    };
-    exportWorker.postMessage(request);
+    const file = await prepareExport(request, controller.signal);
+    if (controller.signal.aborted || !byId('export-dialog').open) return;
+    drawExport();
+    offerDownload(file, byId(id));
   } catch (error) {
-    failed(error);
+    if (controller.signal.aborted || !byId('export-dialog').open || readyDownload) return;
+    drawExport();
+    const message = byId('export-error');
+    if (error.name === 'RangeError' && format === 'kit' && method !== 'tape') {
+      message.textContent = t(edgeMm < MAX_EDGE_MM ? 'kitFit' : 'kitFitAtMax');
+      if (edgeMm < MAX_EDGE_MM) {
+        const largerEdge = [DEFAULT_EDGE_MM, 150, MAX_EDGE_MM].find((size) => size > edgeMm);
+        const retry = document.createElement('button');
+        retry.className = 'text-btn';
+        retry.textContent = t('retryLarger').replace('{size}', largerEdge);
+        retry.onclick = () => {
+          const field = byId('edge-mm');
+          field.value = largerEdge;
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          download();
+        };
+        message.append(' ', retry);
+      }
+    } else {
+      message.textContent = t(error.name === 'RangeError' ? 'tooSmall' : 'exportError');
+    }
+  } finally {
+    if (pendingExport === controller) {
+      pendingExport = undefined;
+      drawEdgeGuidance();
+    }
   }
 }
 let guideMethod = 'paper';
@@ -544,6 +889,7 @@ async function guidePage() {
       );
     },
     () => navigate(false),
+    state.hingeSettings,
   );
 }
 function navigate(showGuide) {
@@ -617,33 +963,90 @@ byId('metric-values').onclick = (e) => {
     .querySelector('[data-metric=' + chip.dataset.metric + ']')
     .focus({ preventScroll: true });
 };
-byId('mode-original').onclick = () => {
-  mirrors = false;
-  drawPatternList();
-};
-byId('mode-mirror').onclick = () => {
-  mirrors = true;
-  drawPatternList();
-};
 byId('target-select').onchange = (e) => chooseTarget(e.target.value);
+byId('viewport-mode').onchange = (e) => chooseView(e.target.value);
+byId('kit-pose-row').onchange = (e) => {
+  if (e.target.name !== 'kit-pose') return;
+  setKitPose(e.target.value);
+  updateViewport();
+  persist();
+};
+byId('preview-hinge-sample').onclick = () => {
+  chooseView('hinge', true);
+  byId('model-canvas').focus();
+};
+const tuningFields = byId('hinge-fields');
+function syncHingeFields() {
+  for (const input of $all('[data-hinge-param]', tuningFields)) {
+    input.value = state.hingeSettings[input.dataset.hingeParam];
+    input.removeAttribute('aria-invalid');
+  }
+  byId('hinge-validation').hidden = true;
+}
+function applyHingeSettings(settings) {
+  state.hingeSettings = settings;
+  clearReadyDownload();
+  updateMinimumForDesign();
+  drawPreview();
+  persist();
+}
+tuningFields.addEventListener('input', (e) => {
+  const input = e.target, key = input.dataset.hingeParam;
+  if (!key) return;
+  const message = byId('hinge-validation');
+  if (!input.validity.valid) {
+    const bounds = HINGE_SETTINGS[key];
+    message.textContent = t('hingeParamRange').replace('{min}', bounds.min)
+      .replace('{max}', bounds.max).replace('{step}', bounds.step);
+    message.hidden = false;
+    input.setAttribute('aria-invalid', 'true');
+    return;
+  }
+  input.removeAttribute('aria-invalid');
+  message.hidden = true;
+  if (state.hingeSettings[key] !== input.valueAsNumber) {
+    applyHingeSettings(normalizeHingeSettings({ ...state.hingeSettings, [key]: input.valueAsNumber }));
+  }
+});
+tuningFields.addEventListener('focusout', (e) => {
+  const input = e.target;
+  if (input.dataset.hingeParam && !input.validity.valid) {
+    input.value = state.hingeSettings[input.dataset.hingeParam];
+    input.removeAttribute('aria-invalid');
+    byId('hinge-validation').hidden = true;
+  }
+});
+byId('hinge-reset').onclick = () => {
+  applyHingeSettings({ ...DEFAULT_HINGE_SETTINGS });
+  syncHingeFields();
+};
 byId('pattern-clear').onclick = () => {
   if (state.patterns.length) {
     state.patterns = [];
     state.progress = 0;
   } else {
-    state.patterns = [...ALL_PATTERNS];
+    state.patterns = libraryPatterns();
+    if (!state.patterns.includes(state.model)) state.model = state.patterns[0];
     state.progress = 100;
   }
   refreshDesign();
 };
-byId('design-size').onchange = (e) => {
+configureEdgeInput(byId('design-size'));
+byId('design-use-minimum').onclick = restoreMinimum;
+byId('design-size').oninput = (e) => {
+  e.target.dataset.editing = '1';
   if (e.target.validity.valid) {
-    state.edge = Number(e.target.value);
+    setManualEdge(Number(e.target.value));
     drawPreview();
     persist();
-  } else {
+  }
+};
+byId('design-size').onchange = (e) => {
+  delete e.target.dataset.editing;
+  if (!e.target.validity.valid) {
     e.target.reportValidity();
     e.target.value = state.edge;
+    toast(t('invalidSize'));
   }
 };
 byId('lang-ja').onclick = () => switchLanguage('ja');
@@ -679,7 +1082,11 @@ byId('export-open').onclick = () => {
 byId('export-content').onclick = (e) => {
   const btn = e.target.closest('[data-format]');
   if (btn) {
-    state.format = btn.dataset.format;
+    const format = btn.dataset.format;
+    if (format !== state.format) {
+      state.format = format;
+      chooseView(format === 'pdf' ? 'fold' : format === 'solid' ? 'solid' : state.method);
+    }
     drawExport();
     byId('export-content').querySelector('[aria-pressed=true]').focus();
   }
@@ -700,6 +1107,8 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 applyIcons();
+initStudioControls();
+syncHingeFields();
 languageUI();
 syncModel();
 keepPatternVisible();

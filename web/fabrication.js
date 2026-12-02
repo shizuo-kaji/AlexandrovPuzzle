@@ -1,4 +1,5 @@
 import { foldPanels, partitionCross } from './geometry.js';
+import { edgeLength } from './dimensions.js';
 import { prepareOverlay } from './geometry/overlay.js';
 import {
   EPS,
@@ -22,12 +23,6 @@ export { createNetPDF } from './net-pdf.js';
 
 const key = (v) => v.map((x) => Math.round(x * 1e6)).join(',');
 const pairKey = (a, b) => [key(a), key(b)].sort().join('|');
-
-function edgeLength(edgeMm) {
-  const n = Number(edgeMm);
-  if (!(n >= 20 && n <= 60)) throw new RangeError('Square edge must be between 20 and 60 mm');
-  return n;
-}
 
 // Split both sides of every common edge at exactly the same vertices. Seam
 // endpoints can lie halfway along a neighboring panel's straight boundary.
@@ -144,7 +139,7 @@ function caliperWidth(ring) {
   );
 }
 
-export function createKitSTL(model, { edgeMm = 40, selected } = {}) {
+export function createKitSTL(model, { edgeMm = 40, selected } = {}, foldPanel) {
   const edge = edgeLength(edgeMm),
     ids = new Set(selected ?? model.creases.map((c) => c.id));
   const tris = [];
@@ -158,9 +153,10 @@ export function createKitSTL(model, { edgeMm = 40, selected } = {}) {
       ([bottom, lid]) => area(bottom) >= 7.5 && area(lid) >= 3 && caliperWidth(lid) >= 1.2,
     );
 
-    const bottom = base.map((p) => [...p, 0]),
-      shoulder = base.map((p) => [...p, 0.6]),
-      lid = top.map((p) => [...p, 1.2]);
+    const place = foldPanel ? foldPanel(base[0]) : (point) => point;
+    const bottom = base.map((p) => place([...p, 0])),
+      shoulder = base.map((p) => place([...p, 0.6])),
+      lid = top.map((p) => place([...p, 1.2]));
     tris.push(...triangulate(base).map((t) => t.map((i) => bottom[i]).reverse()));
     strip(tris, bottom, shoulder);
     strip(tris, shoulder, lid);
@@ -253,17 +249,6 @@ export function createSolidSTL(model, { edgeMm = 40, extraCreases = [] } = {}) {
   const rings = folded.map((r) => r.map((p) => scale(p, edge)));
   const tris = model.id.startsWith('Q') ? doubledFaces(rings) : solidFaces(rings);
   return binarySTL(tris, 'Alexandrov Puzzle ' + model.id + ' finished solid');
-}
-
-export function saveBlob(blob, filename) {
-  const url = URL.createObjectURL(blob),
-    link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 export { binarySTL, inset, simplified, strip };

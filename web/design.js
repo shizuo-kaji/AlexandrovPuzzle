@@ -1,4 +1,6 @@
-import { ALL_PATTERNS, getPattern } from './geometry.js';
+import { ALL_PATTERNS, PATTERNS, getPattern } from './geometry.js';
+import { DEFAULT_EDGE_MM, isValidEdge } from './dimensions.js';
+import { DEFAULT_HINGE_SETTINGS, normalizeHingeSettings } from './hinge-settings.js';
 
 const storageKey = 'alexandrov-puzzle.design.v2';
 const defaultTarget = getPattern('O1');
@@ -21,6 +23,27 @@ function readEdits(encoded) {
   }
   return result;
 }
+const viewModes = ['fold', 'solid', 'hinge', 'tape', 'magnet', 'snap'];
+export const hasFitSample = (mode) => ['hinge', 'magnet', 'snap'].includes(mode);
+export const isKitView = (mode) => ['hinge', 'tape', 'magnet', 'snap'].includes(mode);
+function kitPresentation(mode, pose) {
+  if (pose === 'assembled' && isKitView(mode)) return 'assembled';
+  if (pose === 'sample' && hasFitSample(mode)) return 'sample';
+  return 'bed';
+}
+function restoreHingeSettings(saved, params) {
+  const settings = { ...DEFAULT_HINGE_SETTINGS };
+  for (const key of Object.keys(settings)) {
+    const raw = params ? params.get(key) : saved?.[key];
+    if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) continue;
+    try {
+      settings[key] = normalizeHingeSettings({ [key]: Number(raw) })[key];
+    } catch {
+      // Keep the default for obsolete or malformed fields in a saved design.
+    }
+  }
+  return settings;
+}
 function start() {
   const saved = loadSaved(),
     q = new URL(location.href).searchParams,
@@ -28,9 +51,11 @@ function start() {
   const model = getPattern(shared ? q.get('pattern') : saved.pattern) || defaultTarget;
   const initialOverlays = shared ? (q.get('overlay') || '').split('.') : saved.overlay || ['Q0'];
   const empty = shared ? q.get('empty') === '1' : saved.empty === true;
-  const patterns = empty
-    ? []
-    : [model, ...ALL_PATTERNS.filter((p) => p !== model && initialOverlays.includes(p.id))];
+  const overlays = Array.isArray(initialOverlays) ? initialOverlays.map(getPattern).filter(Boolean) : [];
+  const patterns = empty ? [] : [...new Set([model, ...overlays])];
+  const remembered = shared ? (q.get('mirrorCards') || '').split('.') : saved.mirrorCards;
+  const mirrorCards = new Set(Array.isArray(remembered) ? remembered.filter((id) => getPattern(id + 'm')) : []);
+  for (const p of patterns) if (p.id.endsWith('m')) mirrorCards.add(p.id.slice(0, -1));
   const edits = shared ? readEdits(q.get('edit')) : saved.edits || {};
   if (shared && q.has('folds')) edits[model.id] = q.get('folds').split('.');
   const selections = new Map(
@@ -42,17 +67,32 @@ function start() {
     ]),
   );
   const edge = Number(shared ? q.get('mm') : saved.edge);
+  const storedMode = shared ? q.get('size') : saved.edgeMode;
+  // Older designs recorded 60 mm even when the user never edited the field.
+  const custom = storedMode === 'manual' || (storedMode !== 'auto' && edge !== DEFAULT_EDGE_MM);
+  const edgeMode = isValidEdge(edge) && custom ? 'manual' : 'auto';
   const progress = shared ? (q.has('pose') ? Number(q.get('pose')) : 100) : saved.progress;
   const lang = q.get('lang') || saved.lang || (navigator.language.startsWith('ja') ? 'ja' : 'en');
+  const view = shared ? q.get('view') : saved.viewMode;
+  const viewMode = viewModes.includes(view) ? view : 'fold';
+  const sample = shared ? q.get('sample') === '1' : saved.viewSample;
+  const assembled = shared ? q.get('assembled') === '1' : saved.viewAssembled;
   return {
     model,
     patterns,
+    mirrorCards,
     selections,
-    edge: edge >= 20 && edge <= 60 ? edge : 60,
+    edge: isValidEdge(edge) ? edge : DEFAULT_EDGE_MM,
+    edgeMode,
     progress: empty ? 0 : Number.isFinite(progress) ? Math.max(0, Math.min(100, progress)) : 100,
     lang: lang === 'ja' ? 'ja' : 'en',
-    format: 'pdf',
-    method: 'tape',
+    viewMode,
+    kitPose: kitPresentation(viewMode, sample ? 'sample' : assembled ? 'assembled' : 'bed'),
+    get viewSample() { return this.kitPose === 'sample'; },
+    hingeSettings: restoreHingeSettings(saved.hingeSettings, shared ? q : null),
+    format: viewMode === 'fold' ? 'pdf' : viewMode === 'solid' ? 'solid' : 'kit',
+    fileType: 'stl',
+    method: ['fold', 'solid'].includes(viewMode) ? 'hinge' : viewMode,
     paper: (shared ? q.get('paper') : saved.paper) === 'Letter' ? 'Letter' : 'A4',
     get selected() {
       return this.patterns.length ? this.selections.get(this.model.id) : new Set();
@@ -75,7 +115,77 @@ export function overlayLayers() {
 export function full() {
   return state.patterns.length > 0 && state.selected.size === state.model.creases.length;
 }
+export function setViewMode(mode, sample = false) {
+  if (!viewModes.includes(mode)) return;
+  state.viewMode = mode;
+  setKitPose(sample ? 'sample' : state.kitPose === 'assembled' ? 'assembled' : 'bed');
+  if (mode === 'fold') return;
+  state.format = mode === 'solid' ? 'solid' : 'kit';
+  if (state.format === 'kit') state.method = mode;
+}
+export function setKitPose(pose) {
+  state.kitPose = kitPresentation(state.viewMode, pose);
+}
+export function fabricationRequest(couponOnly = false) {
+  const { model, patterns, format, method, fileType, edge, lang, paper, hingeSettings } = state;
+  return {
+    target: model.id,
+    patterns: patterns.map((p) => p.id),
+    selections: Object.fromEntries(patterns.map((p) => [p.id, linesFor(p).map((c) => c.id)])),
+    format, method, fileType, edgeMm: edge, lang, paper, couponOnly,
+    ...(format === 'kit' && method === 'hinge' ? { hingeSettings: { ...hingeSettings } } : {}),
+  };
+}
+export function setManualEdge(edge) {
+  state.edge = edge;
+  state.edgeMode = 'manual';
+}
+export function useMinimumEdge(minimum) {
+  state.edgeMode = 'auto';
+  state.edge = minimum;
+}
+export function resolveMinimumEdge(minimum) {
+  if (state.edgeMode === 'auto') state.edge = minimum;
+}
+export function applyHingeDesign({ patterns, edgeMm }) {
+  state.patterns = patterns.map(getPattern);
+  state.model = state.patterns[0];
+  for (const p of state.patterns) state.selections.set(p.id, allFolds(p));
+  for (const p of state.patterns) rememberOrientation(p);
+  useMinimumEdge(edgeMm);
+  state.progress = 100;
+  setViewMode('hinge');
+}
+function rememberOrientation(p) {
+  if (p.id.endsWith('m')) state.mirrorCards.add(p.id.slice(0, -1));
+  else state.mirrorCards.delete(p.id);
+}
+export function libraryPatterns() {
+  return PATTERNS.flatMap((original) => {
+    const mirror = getPattern(original.id + 'm');
+    if (!mirror) return [original];
+    const active = [original, mirror].filter((p) => state.patterns.includes(p));
+    return active.length ? active : [state.mirrorCards.has(original.id) ? mirror : original];
+  });
+}
+export function setPatternMirror(p, mirrored) {
+  const baseId = p.id.replace(/m$/, '');
+  const next = getPattern(baseId + (mirrored ? 'm' : ''));
+  if (!next || next === p) return;
+  rememberOrientation(next);
+  const index = state.patterns.indexOf(p);
+  if (index < 0) return;
+  if (state.patterns.includes(next)) {
+    // A sheet can include both hands with different edits on each one.
+    state.patterns.splice(index, 1);
+  } else {
+    state.patterns[index] = next;
+    state.selections.set(next.id, new Set(state.selections.get(p.id)));
+  }
+  if (state.model === p) state.model = next;
+}
 export function togglePattern(p) {
+  rememberOrientation(p);
   if (state.patterns.includes(p)) {
     state.patterns = state.patterns.filter((q) => q !== p);
     if (p === state.model && state.patterns.length) state.model = state.patterns[0];
@@ -103,14 +213,24 @@ export function designURL() {
   q.set('pattern', state.model.id);
   q.set('lang', state.lang);
   q.set('mm', state.edge);
+  q.set('size', state.edgeMode);
   if (!state.patterns.length) q.set('empty', '1');
   if (state.overlays.length) q.set('overlay', state.overlays.map((p) => p.id).join('.'));
+  const idleMirrors = [...state.mirrorCards].filter((id) =>
+    !state.patterns.some((p) => p.id === id || p.id === id + 'm'));
+  if (idleMirrors.length) q.set('mirrorCards', idleMirrors.join('.'));
   const edits = Object.entries(editedFolds())
     .map(([id, ids]) => id + '~' + ids.join('.'))
     .join(',');
   if (edits) q.set('edit', edits);
   if (state.progress !== 100) q.set('pose', state.progress);
   if (state.paper !== 'A4') q.set('paper', state.paper);
+  if (state.viewMode !== 'fold') q.set('view', state.viewMode);
+  if (state.viewSample) q.set('sample', '1');
+  if (state.kitPose === 'assembled') q.set('assembled', '1');
+  for (const [key, value] of Object.entries(state.hingeSettings)) {
+    if (value !== DEFAULT_HINGE_SETTINGS[key]) q.set(key, value);
+  }
   return url.href;
 }
 export function persist() {
@@ -118,11 +238,17 @@ export function persist() {
     pattern: state.model.id,
     empty: !state.patterns.length,
     overlay: state.overlays.map((p) => p.id),
+    mirrorCards: [...state.mirrorCards],
     edits: editedFolds(),
     edge: state.edge,
+    edgeMode: state.edgeMode,
     lang: state.lang,
     paper: state.paper,
     progress: state.progress,
+    viewMode: state.viewMode,
+    viewSample: state.viewSample,
+    viewAssembled: state.kitPose === 'assembled',
+    hingeSettings: state.hingeSettings,
   };
   try {
     localStorage.setItem(storageKey, JSON.stringify(data));

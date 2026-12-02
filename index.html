@@ -58,10 +58,7 @@
             <span class="selection-count" id="selected-count"></span>
           </div>
           <div class="library-tools">
-            <div class="mode-pick">
-              <button id="mode-original" data-i="originals">原図</button
-              ><button id="mode-mirror" data-i="mirrors">鏡像</button>
-            </div>
+            <button class="chip" id="search-open" data-i="searchOpen" aria-haspopup="dialog">完成形から探す</button>
             <button class="text-btn" id="pattern-clear"></button>
           </div>
         </div>
@@ -71,14 +68,23 @@
         <section class="sim-card panel" id="sim-card" aria-labelledby="sim-title">
           <div class="stage">
             <div class="stage-head">
-              <div class="stage-badge">
-                <i data-icon="cube"></i><span id="sim-title" data-i="viewport">3D ビュー</span>
+              <div class="stage-badge stage-picker">
+                <label for="viewport-mode"><i data-icon="cube"></i><span id="sim-title" data-i="viewport">3D ビュー</span></label>
+                <select id="viewport-mode">
+                  <option value="fold" data-i="foldPreview">折りシミュレーション</option>
+                  <option value="solid" data-i="solidPreview">完成模型（印刷用）</option>
+                  <option value="hinge" data-i="hinge">一体印刷ヒンジ</option>
+                  <option value="tape" data-i="tape">テープヒンジ</option>
+                  <option value="magnet" data-i="magnet">磁石ブリッジ</option>
+                  <option value="snap" data-i="snap">スナップリンク</option>
+                </select>
               </div>
               <button class="icon-btn glass" id="expand" data-tip="expand">
                 <i data-icon="expand"></i>
               </button>
             </div>
             <canvas id="model-canvas" tabindex="0" aria-label="3D"></canvas>
+            <p class="viewport-status" id="viewport-status" role="status" hidden></p>
             <div class="stage-foot">
               <div class="model-caption">
                 <span id="model-code" class="model-code"></span><span class="caption-rule"></span
@@ -91,11 +97,22 @@
               </div>
             </div>
           </div>
-          <div class="target-row">
+          <div class="target-row kit-pose-row" id="kit-pose-row" hidden>
+            <span id="kit-pose-label" data-i="kitPoseLabel">キットの表示</span>
+            <div class="kit-poses" role="radiogroup" aria-labelledby="kit-pose-label">
+              <label><input type="radio" name="kit-pose" value="bed" checked />
+                <span data-i="printLayout">印刷配置</span></label>
+              <label><input type="radio" name="kit-pose" value="assembled" />
+                <span data-i="assembledView">完成形</span></label>
+              <label id="viewport-sample-row"><input id="viewport-sample" type="radio" name="kit-pose" value="sample" />
+                <span data-i="fitSampleView">試験片</span></label>
+            </div>
+          </div>
+          <div class="target-row" id="target-row">
             <label for="target-select" data-i="target">組み立てる形</label
             ><select id="target-select"></select>
           </div>
-          <div class="transport">
+          <div class="transport" id="fold-controls">
             <button class="play" id="play" data-tip="play"><i data-icon="play"></i></button>
             <div class="scrub">
               <div class="transport-label">
@@ -109,22 +126,36 @@
             </div>
           </div>
         </section>
-        <section class="net-card panel" aria-labelledby="net-title">
-          <div class="card-heading">
-            <div class="head-title">
-              <i data-icon="net"></i>
-              <h2 id="net-title" data-i="net">展開図</h2>
+        <section class="net-card panel" aria-labelledby="design-tabs-title">
+          <h2 class="visually-hidden" id="design-tabs-title" data-i="studioControls">設計ツール</h2>
+          <div class="design-tabs" id="design-tabs" role="tablist" aria-labelledby="design-tabs-title">
+            <button id="net-tab" type="button" role="tab" aria-selected="true" aria-controls="net-panel">
+              <i data-icon="net"></i><span data-i="net">展開図</span>
+            </button>
+            <button id="advanced-tab" type="button" role="tab" aria-selected="false" aria-controls="advanced-panel" tabindex="-1">
+              <i data-icon="tune"></i><span data-i="advanced">詳細設定</span>
+            </button>
+          </div>
+          <div id="net-panel" role="tabpanel" aria-labelledby="net-tab">
+            <div class="net-paper"><svg id="net-preview" role="img"></svg></div>
+            <div class="legend">
+              <span><b class="cut-line"></b><span data-i="cut">切り線</span></span
+              ><span><b class="crease-line"></b><span data-i="crease">折り線</span></span>
             </div>
-            <span class="type-label">2D</span>
+            <button class="btn edit-btn" id="edit-open">
+              <i data-icon="tune"></i><span data-i="edit">折り線を編集</span>
+            </button>
           </div>
-          <div class="net-paper"><svg id="net-preview" role="img"></svg></div>
-          <div class="legend">
-            <span><b class="cut-line"></b><span data-i="cut">切り線</span></span
-            ><span><b class="crease-line"></b><span data-i="crease">折り線</span></span>
+          <div id="advanced-panel" role="tabpanel" aria-labelledby="advanced-tab" hidden>
+            <h3 data-i="hinge">一体印刷ヒンジ</h3>
+            <p class="advanced-hint" data-i="hingeTuningHint">変更は本体と試験片の両方に反映されます。</p>
+            <div class="hinge-fields" id="hinge-fields"></div>
+            <p id="hinge-validation" class="hinge-validation" role="status" hidden></p>
+            <div class="advanced-actions">
+              <button type="button" class="btn secondary" id="preview-hinge-sample" data-i="previewHingeSample">試験片を表示</button>
+              <button type="button" class="text-btn" id="hinge-reset" data-i="resetHingeSettings">初期値に戻す</button>
+            </div>
           </div>
-          <button class="btn edit-btn" id="edit-open">
-            <i data-icon="tune"></i><span data-i="edit">折り線を編集</span>
-          </button>
         </section>
       </div>
       <section class="metric-panel panel" aria-labelledby="metric-title">
@@ -134,12 +165,14 @@
             <h2 id="metric-title" data-i="geometryCheck">製作寸法</h2>
             <span class="selection-count" id="panel-count"></span>
           </div>
-          <div class="size-control">
+          <div class="size-fields"><div class="size-control">
             <label for="design-size" data-i="unit">正方形の一辺</label
-            ><input type="number" id="design-size" min="20" max="60" step="0.1" required value="40" /><span
+            ><input type="number" id="design-size" step="0.1" aria-describedby="design-minimum" required /><span
               >mm</span
             >
-          </div>
+          </div><div class="edge-guidance"><span id="design-minimum" role="status"></span>
+            <button class="text-btn" id="design-use-minimum" data-i="useMinimum" hidden>最小値を使う</button>
+          </div></div>
         </div>
         <p class="metric-hint"><span data-i="metricHint"></span> <span data-i="metricGuide"></span></p>
         <div class="metric-values" id="metric-values"></div>
@@ -159,6 +192,41 @@
       ></a>
     </footer>
     <dialog id="editor-dialog" aria-labelledby="editor-title"><div id="editor-content"></div></dialog>
+    <dialog id="search-dialog" aria-labelledby="search-title">
+      <div>
+        <div class="dialog-heading">
+          <h2 id="search-title" data-i="searchTitle">一体印刷モデルを探す</h2>
+          <button class="icon-btn" data-close data-tip="close"><i data-icon="close"></i></button>
+        </div>
+        <p class="hint" data-i="searchHint"></p>
+        <fieldset class="search-shapes" id="search-shapes">
+          <legend data-i="searchShapes">作りたい完成形</legend>
+          <div class="shape-options">
+            <label><input type="checkbox" value="C" checked><span data-i="C">立方体</span></label>
+            <label><input type="checkbox" value="T" checked><span data-i="T">四面体</span></label>
+            <label><input type="checkbox" value="Q" checked><span data-i="Q">二重四角形</span></label>
+            <label><input type="checkbox" value="P" checked><span data-i="P">五面体</span></label>
+            <label><input type="checkbox" value="O" checked><span data-i="O">八面体</span></label>
+          </div>
+        </fieldset>
+        <progress id="search-progress" aria-labelledby="search-status" hidden></progress>
+        <span id="search-count" class="hint" hidden></span>
+        <p id="search-status" class="hint" role="status"></p>
+        <div id="search-result" hidden>
+          <p class="search-patterns" id="winning-patterns"></p>
+          <dl>
+            <div><dt data-i="searchEdge">最小の一辺</dt><dd id="winning-edge"></dd></div>
+            <div><dt data-i="searchPrintSize">3MFの印刷寸法（幅×奥行×高さ）</dt><dd id="winning-size"></dd></div>
+            <div><dt data-i="searchParts">パネル・ヒンジ</dt><dd id="winning-parts"></dd></div>
+          </dl>
+        </div>
+        <div class="bottom-action">
+          <button class="btn secondary" id="search-cancel" data-i="searchCancel" hidden>検索を中止</button>
+          <button class="btn primary" id="search-run" data-i="searchRun">検索する</button>
+          <button class="btn primary" id="search-apply" data-i="searchApply" hidden>この設計を使う</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="export-dialog" aria-labelledby="export-title"><div id="export-content"></div></dialog>
     <dialog id="share-dialog" aria-labelledby="share-title"><div id="share-content"></div></dialog>
     <div class="toast" id="notice" role="status" aria-live="polite"></div>

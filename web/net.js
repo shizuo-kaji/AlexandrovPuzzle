@@ -1,4 +1,4 @@
-import { OUTLINE, partitionCross } from './geometry.js';
+import { ALL_PATTERNS, getPattern, OUTLINE, partitionCross, SHAPE_FAMILIES } from './geometry.js';
 
 const svgNS = 'http://www.w3.org/2000/svg';
 const element = (name, attrs) => {
@@ -132,6 +132,28 @@ export function combinedNet(base, selected, overlays) {
     }
   }
   return { id: [base.id, ...overlays.map((p) => p.id)].join('+'), creases, seams: [] };
+}
+
+// A physical kit has one ordered set of edges across the minimum-size search,
+// the print export and every folded view, including partially edited overlays.
+export function selectedNet(patterns, selections, previewTarget) {
+  const ordered = patterns.map(getPattern);
+  if (!previewTarget) ordered.sort((a, b) =>
+    SHAPE_FAMILIES.indexOf(a.id[0]) - SHAPE_FAMILIES.indexOf(b.id[0]) ||
+    ALL_PATTERNS.indexOf(a) - ALL_PATTERNS.indexOf(b),
+  );
+  const base = previewTarget ?? ordered[0];
+  const selected = new Set(selections[base?.id] ?? []);
+  const completeTargets = ordered.filter((p) => p.creases.every((c) => selections[p.id]?.includes(c.id)));
+  const extras = ordered.filter((p) => p !== base).map((p) => ({
+    ...p, creases: p.creases.filter((c) => selections[p.id]?.includes(c.id)),
+  }));
+  const net = ordered.length ? combinedNet(base, selected, extras) : { id: 'blank', creases: [], seams: [] };
+  return {
+    net, extras, completeTargets,
+    targets: extras.length ? ordered : undefined,
+    selected: extras.length ? undefined : selected,
+  };
 }
 export function highlightCrease(svg, crease) {
   svg.querySelector('.hover-crease')?.remove();
