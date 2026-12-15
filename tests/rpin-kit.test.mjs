@@ -6,6 +6,7 @@ import { buildKitParts } from '../web/kits.js';
 import { placedMeshes } from '../web/three-mf.js';
 import { buildAssembledKitParts } from '../web/assembled-kit.js';
 import { HINGE_STYLES, STUDIO_HINGE_SETTINGS, hingeSettingFields, normalizeHingeSettings } from '../web/hinge-settings.js';
+import { strings } from '../web/strings.js';
 import { hingeDesignSearch, minimumHingeEdgeSearch } from '../web/optimize-design.js';
 import { buildPrintPreviewMesh } from '../web/print-preview.js';
 import { instructionsText } from '../web/build-guide.js';
@@ -127,6 +128,13 @@ test('the App promotes 66 mm R-pin as default and keeps 2-plate and 75 mm option
   assert.deepEqual(fields.plateLayout.options, ['single', 'two-plate']);
   assert.deepEqual(fields.coneProfile.options, ['compact', 'standard']);
   assert.deepEqual(fields.mouseEars.options, ['on', 'off']);
+  for (const lang of ['ja', 'en']) {
+    assert.ok(strings[lang].hingeStyle_rpin && strings[lang].hingeHint_rpin);
+    for (const [key, spec] of Object.entries(fields)) {
+      assert.ok(strings[lang][key] && strings[lang][`${key}Hint`], `${lang} ${key}`);
+      for (const opt of spec.options) assert.ok(strings[lang][`${key}_${opt}`], `${lang} ${key}_${opt}`);
+    }
+  }
   assert.deepEqual(normalizeHingeSettings({ style: 'rpin' }), STUDIO_HINGE_SETTINGS);
   assert.throws(() => normalizeHingeSettings({ style: 'rpin', plateLayout: 'invalid' }), RangeError);
 
