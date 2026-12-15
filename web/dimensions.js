@@ -1,6 +1,6 @@
 export const MIN_EDGE_MM = 20;
 export const MAX_EDGE_MM = 300;
-export const DEFAULT_EDGE_MM = 60;
+export const DEFAULT_EDGE_MM = 66;
 
 export function isValidEdge(value) {
   const mm = Number(value);

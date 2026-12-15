@@ -1,4 +1,5 @@
 import { OUTLINE, partitionCross } from './geometry.js';
+import { panelNaming } from './panel-names.js';
 import { edgeLength } from './dimensions.js';
 import {
   add,
@@ -71,9 +72,9 @@ function perimeterGroups(targets) {
 function layout(model, { edgeMm = 40, selected, targets } = {}) {
   const edge = edgeLength(edgeMm);
   const ids = new Set(selected ?? model.creases.map((c) => c.id));
-  const cells = partitionCross(model.creases.filter((c) => ids.has(c.id))).map((loop) =>
-    loop.map((p) => scale(p, edge)),
-  );
+  const squares = partitionCross(model.creases.filter((c) => ids.has(c.id)));
+  const naming = panelNaming(squares);
+  const cells = squares.map((loop) => loop.map((p) => scale(p, edge)));
   const plates = cells.map((region) => {
     const outer = simplified(region);
     const outline = inset(outer, 2.2);
@@ -167,7 +168,7 @@ function layout(model, { edgeMm = 40, selected, targets } = {}) {
   }
   if (!place(choices)) throw failure();
   for (const socket of chosen) plates[socket.panel].sockets.push(socket.center);
-  return { plates, edge, socketCount: chosen.length, anchors: chosen, targets: usableTargets };
+  return { plates, edge, socketCount: chosen.length, anchors: chosen, targets: usableTargets, naming };
 }
 
 function makePlate(tris, { outline, sockets }) {
@@ -194,18 +195,21 @@ function makePlate(tris, { outline, sockets }) {
   }
 }
 
-function kitFiles({ plates, edge, socketCount }, name, foldPanel) {
+function kitFiles({ plates, edge, socketCount, naming }, name, foldPanel) {
   // The pocketed top is the exterior. Preserve PDF handedness as viewed from
   // above, rather than turning these plates over like the tape-hinge version.
   const bedPlacement = ([x, y, z]) => [x, 4 * edge - y, z];
+  const splitCounts = [];
   const faces = plates.flatMap((plate) => {
     const tris = [];
     makePlate(tris, plate);
     const place = foldPanel ? foldPanel(plate.outline[0]) : bedPlacement;
+    splitCounts.push(tris.length);
     return tris.map((t) => t.map(place).reverse());
   });
   return {
     panels: binarySTL(faces, 'Alexandrov Puzzle ' + name + ' magnetic ribbon kit'),
+    ...(naming && { splitCounts, panelNames: naming.names, panelCode: naming.code }),
     panelCount: plates.length,
     pocketCount: socketCount,
     bridgeCount: socketCount / 2,

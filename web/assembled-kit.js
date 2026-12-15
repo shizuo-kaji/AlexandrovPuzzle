@@ -5,7 +5,8 @@ export async function buildAssembledKitParts(method, { model, net, options }) {
   if (!options.completeTargets.includes(model)) throw new Error('Incomplete target');
   if (method === 'hinge') {
     const { createHingeKit } = await import('./hinge-kit.js');
-    return { 'panels-hinged.stl': createHingeKit(net, options, model).panels };
+    const { panels, pins } = createHingeKit(net, options, model);
+    return { 'panels-hinged.stl': panels, ...(pins && { 'pins.stl': pins }) };
   }
   if (method === 'tape') {
     // The smooth bed face on the tape kit is its exterior. The chamfered

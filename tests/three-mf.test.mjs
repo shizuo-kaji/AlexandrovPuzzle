@@ -4,6 +4,7 @@ import { getPattern } from '../web/geometry.js';
 import { exportDesign } from '../web/export-design.js';
 import { unpack } from './archive-helpers.mjs';
 import { inspectSTL } from './mesh-helpers.mjs';
+import { isPanelName, parsePanelName } from '../web/panel-names.js';
 
 const target = 'O1',
   patterns = [target, 'Q0'];
@@ -104,7 +105,7 @@ for (const method of ['tape', 'magnet', 'snap', 'hinge']) {
     const { blob } = await exportDesign(request);
     const files = await unpack(blob);
     for (const couponOnly of method === 'tape' ? [false] : [false, true]) {
-      const objects = await readModel({ ...request, couponOnly });
+      const objects = joinPanels(await readModel({ ...request, couponOnly }), files);
       const expected = Object.keys(files).filter(
         (f) => f.endsWith('.stl') && f.startsWith('sample-') === couponOnly,
       );
@@ -116,6 +117,116 @@ for (const method of ['tape', 'magnet', 'snap', 'hinge']) {
       compareParts(objects, files);
       if (method === 'snap') assert.match(objects[1].name, /TPU/);
     }
+  });
+}
+
+function checkPinMap(map, count) {
+  const lengths = [...map.matchAll(/>#\d+\s+\/\s+(\d+\.\d+)<\/text>/g)].map((m) => Number(m[1]));
+  const lines = [...map.matchAll(/<line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/g)];
+  assert.ok(lengths.length >= count);
+  assert.equal(lines.length, lengths.length * 2, 'Every loose pin maps to one installed pin');
+  for (const [i, line] of lines.entries()) {
+    const [x1, y1, x2, y2] = line.slice(1).map(Number);
+    assert.ok(Math.abs(Math.hypot(x2 - x1, y2 - y1) - lengths[Math.floor(i / 2)]) <= 0.051);
+  }
+}
+
+// The panels of a kit are objects of their own, named alike in every kit
+// (one code, numbers 1 to n); the ZIP has them as one STL. Join them up,
+// in order, under that STL's name.
+function joinPanels(meshes, files) {
+  const panels = meshes.filter((m) => isPanelName(m.name));
+  if (!panels.length) return meshes;
+  const named = panels.map((m) => parsePanelName(m.name));
+  assert.equal(new Set(named.map((n) => n.code)).size, 1, 'One code per kit');
+  assert.deepEqual(named.map((n) => n.number).sort((a, b) => a - b), panels.map((_, i) => i + 1));
+  const stlName = Object.keys(files).find((f) => /^panels.*\.stl$/.test(f)).replace(/\.stl$/, '');
+  const combined = { name: stlName, vertices: [], triangles: [] };
+  for (const mesh of panels) {
+    assert.ok(!mesh.transform);
+    const offset = combined.vertices.length;
+    combined.vertices.push(...mesh.vertices);
+    for (const face of mesh.triangles) combined.triangles.push(face.map((j) => offset + j));
+  }
+  return [combined, ...meshes.filter((m) => !isPanelName(m.name))];
+}
+
+function checkIndividualPanels(meshes, shells, files, stlName) {
+  const combined = { name: stlName, vertices: [], triangles: [] };
+  for (const [i, mesh] of meshes.slice(0, shells.length).entries()) {
+    assert.ok(!mesh.transform);
+    // Kit panels carry the net's names; the pieces of a fit sample, which
+    // is no net, keep panel-1, panel-2, ….
+    assert.ok(isPanelName(mesh.name) || mesh.name === 'panel-' + (i + 1), mesh.name);
+    assert.equal(mesh.triangles.length, shells[i].faces.length, 'One intact shell per selectable object');
+    const offset = combined.vertices.length;
+    combined.vertices.push(...mesh.vertices);
+    for (const face of mesh.triangles) combined.triangles.push(face.map((j) => offset + j));
+  }
+  compareParts([combined, ...meshes.slice(shells.length)], files);
+}
+
+for (const style of ['cone', 'filament']) {
+  test(style + ' hinge kit and sample export the matching parts and assembly maps', async () => {
+    const cube = getPattern('C0');
+    const request = {
+      target: cube.id, patterns: [cube.id], selections: { C0: cube.creases.map((c) => c.id) },
+      edgeMm: 30, format: 'kit', method: 'hinge', hingeSettings: { style },
+    };
+    const files = await unpack((await exportDesign(request)).blob);
+    for (const couponOnly of [false, true]) {
+      const names = [couponOnly ? 'sample-hinge' : 'panels-hinged'];
+      if (style === 'filament') names.push(couponOnly ? 'sample-pins' : 'pins');
+      else assert.equal(files[couponOnly ? 'sample-pins.stl' : 'pins.stl'], undefined);
+      const parts = await readModel({ ...request, couponOnly });
+      const meshes = style === 'filament' ? joinPanels(parts, files) : parts;
+      const mapName = couponOnly ? 'sample-hinge-placement.svg' : 'hinge-placement.svg';
+      const map = decoder.decode(files[mapName]);
+      if (style === 'filament') {
+        assert.deepEqual(meshes.map((m) => m.name).sort(), [...names].sort());
+        compareParts(meshes, files);
+        checkPinMap(map, couponOnly ? 2 : 5);
+      }
+      else {
+        const panelCount = couponOnly ? 3 : 6;
+        // Each panel twice, as printed and as assembled, by number or name.
+        const labels = [...map.matchAll(/<text\b[^>]*>([A-Z]{3}\d+|\d+)<\/text>/g)].map((m) => m[1]).slice(0, 2 * panelCount);
+        const expected = couponOnly ? Array.from({ length: panelCount }, (_, i) => String(i + 1)) : meshes.map((m) => m.name);
+        assert.deepEqual(labels, expected.flatMap((label) => [label, label]));
+        const markedSeams = [...map.matchAll(/>C0 · ([A-G])\s/g)].map((m) => m[1]);
+        assert.equal(new Set(markedSeams).size, couponOnly ? 0 : 2, 'Mark the two integrated catches on the complete cube');
+        if (couponOnly) assert.match(map, />△ · A\s+panel 1 at L1 ＋ panel 3 at L2</);
+        const blob = new Blob([files[names[0] + '.stl']], { type: 'model/stl' });
+        const { shells } = await inspectSTL(blob, { spherical: couponOnly });
+        assert.equal(shells.length, panelCount, 'All joint parts are integral to their panels');
+        assert.deepEqual(Object.keys(files).filter((name) => name.endsWith('.stl')).sort(),
+          ['panels-hinged.stl', 'sample-hinge.stl'], 'The panel bodies include all perimeter fittings');
+        assert.equal(meshes.length, panelCount, 'One printable object per panel');
+        checkIndividualPanels(meshes, shells, files, names[0]);
+      }
+      if (couponOnly) {
+        const sample = await unpack((await exportDesign({ ...request, couponOnly })).blob);
+        assert.ok(!Object.keys(sample).some((name) => name.startsWith('seam-clip-')));
+        for (const name of names) assert.deepEqual(sample[name + '.stl'], files[name + '.stl']);
+        assert.deepEqual(sample[mapName], files[mapName]);
+        if (style === 'cone') {
+          const direct = await exportDesign({ ...request, couponOnly, fileType: '3mf' });
+          assert.match(direct.filename, /sample-hinge-snap-cone-single-latch\.3mf$/);
+          const bytes = new Uint8Array(await direct.blob.arrayBuffer());
+          assert.deepEqual(sample['sample-hinge.3mf'], bytes);
+          assert.deepEqual(files['sample-hinge.3mf'], bytes);
+          assert.match(decoder.decode(sample['BUILD-ja.txt']), /直角二等辺三角形[^\n]*切り欠き[^\n]*くぼみ/);
+          assert.match(decoder.decode(sample['BUILD-en.txt']), /right triangle[^\n]*notch[^\n]*recess/);
+        }
+      }
+    }
+    const uncut = { ...request, selections: { C0: [] } };
+    const [single, ...others] = (await readModel(uncut)).map((m) => m.name);
+    assert.match(single, /^[A-Z]{3}1$/, 'An uncut sheet is one named panel');
+    assert.deepEqual(others, style === 'cone' ? [] : ['pins'].filter((name) => others.includes(name)));
+    const uncutFiles = await unpack((await exportDesign(uncut)).blob);
+    assert.ok(!uncutFiles['pins.stl']);
+    assert.equal(Boolean(uncutFiles['sample-pins.stl']), style === 'filament');
   });
 }
 
@@ -162,7 +273,7 @@ for (const [ids, method, stlName, panelCount] of [
     const mesh = await inspectSTL(new Blob([stl], { type: 'model/stl' }), { spherical: method === 'tape' });
     assert.equal(mesh.components, panelCount);
     assert.match(decoder.decode(files['template.pdf']), new RegExp('/Count ' + (ids.length + 1) + '\\b'));
-    const objects = await readModel(request);
+    const objects = joinPanels(await readModel(request), files);
     assert.equal(objects.length, 1);
     compareParts(objects, files);
   });

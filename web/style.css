@@ -622,18 +622,13 @@ input[type='range']::-moz-range-thumb {
   flex: 1;
   flex-direction: column;
 }
-#advanced-panel h3 {
-  margin: 14px 0 3px;
-  font-size: 1rem;
-}
-.advanced-hint,
 .hinge-field p {
   color: var(--muted);
   font-size: 0.78rem;
   line-height: 1.48;
 }
 .hinge-fields {
-  margin-top: 9px;
+  margin-top: 3px;
 }
 .hinge-field {
   display: grid;
@@ -657,6 +652,20 @@ input[type='range']::-moz-range-thumb {
   gap: 4px;
   color: var(--muted);
   font-size: 0.76rem;
+}
+.hinge-style-field {
+  margin-top: 8px;
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+.hinge-style-field select {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--paper);
+  font-size: 0.87rem;
 }
 .hinge-number input {
   width: 4.7em;
@@ -1948,6 +1957,90 @@ body:has(dialog[open]) {
 }
 .coupon {
   margin-top: 6px;
+}
+.reprint-open {
+  display: block;
+  margin-top: 6px;
+}
+#reprint-dialog {
+  width: 860px;
+}
+.reprint-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  margin-top: 14px;
+}
+.reprint-step h3 {
+  font-size: 0.95rem;
+  margin-bottom: 4px;
+}
+.reprint-step .hint {
+  min-height: 3.2em;
+}
+.reprint-map {
+  aspect-ratio: 1 / 1.03;
+  display: grid;
+  place-items: center;
+  margin: 6px 0;
+  border-radius: 10px;
+  background: #faf9f5;
+}
+.reprint-map svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.reprint-map svg + svg {
+  margin-top: 8px;
+}
+.plate-part {
+  cursor: pointer;
+}
+.plate-part:hover polygon {
+  stroke: var(--accent);
+  stroke-width: 1.2;
+}
+.plate-part:focus {
+  outline: none;
+}
+.plate-part:focus-visible polygon {
+  stroke: var(--accent);
+  stroke-width: 1.6;
+}
+.reprint-empty {
+  color: var(--muted);
+  font-size: 0.86rem;
+  padding: 0 24px;
+  text-align: center;
+}
+.reprint-picked {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  min-height: 2em;
+}
+.reprint-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.reprint-check input {
+  margin-top: 3px;
+}
+.reprint-check:has(input:disabled) {
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  .reprint-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .math-code sup,
 .model-code sup {

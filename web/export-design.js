@@ -26,6 +26,12 @@ export function buildSolidPart({ model, extras, options }) {
   return createSolidSTL(model, { edgeMm: options.edgeMm, extraCreases: extras.flatMap((p) => p.creases) });
 }
 
+export function kitFileLabel(method, style) {
+  if (method !== 'hinge' || !style || style === 'standard') return method;
+  if (style === 'cone') return 'hinge-snap-cone-single-latch';
+  return 'hinge-' + style;
+}
+
 export async function exportDesign(request) {
   const { format, method, edgeMm, couponOnly } = request;
   const design = resolvePrintDesign(request);
@@ -50,8 +56,9 @@ export async function exportDesign(request) {
     'model/stl': 'stl',
     'model/3mf': '3mf',
   }[blob.type];
+  const kitName = kitFileLabel(method, options.hingeSettings?.style);
   const label = couponOnly
-    ? 'sample-' + method
-    : net.id + '-' + (format === 'kit' ? method : format) + '-' + edgeMm + 'mm';
+    ? 'sample-' + kitName
+    : net.id + '-' + (format === 'kit' ? kitName : format) + '-' + edgeMm + 'mm';
   return { blob, filename: 'AlexandrovPuzzle-' + label + '.' + extension };
 }

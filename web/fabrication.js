@@ -1,4 +1,5 @@
 import { foldPanels, partitionCross } from './geometry.js';
+import { panelNaming } from './panel-names.js';
 import { edgeLength } from './dimensions.js';
 import { prepareOverlay } from './geometry/overlay.js';
 import {
@@ -139,12 +140,14 @@ function caliperWidth(ring) {
   );
 }
 
-export function createKitSTL(model, { edgeMm = 40, selected } = {}, foldPanel) {
+// With detailed, also the triangles and name of each panel, in that order.
+export function createKitSTL(model, { edgeMm = 40, selected } = {}, foldPanel, detailed = false) {
   const edge = edgeLength(edgeMm),
     ids = new Set(selected ?? model.creases.map((c) => c.id));
-  const tris = [];
+  const tris = [], splitCounts = [];
   const panels = partitionCross(model.creases.filter((c) => ids.has(c.id)));
   for (const panel of panels) {
+    const before = tris.length;
     const outline = simplified(panel).map((p) => scale(p, edge));
     const [base, top] = bevelFit(
       outline,
@@ -161,8 +164,12 @@ export function createKitSTL(model, { edgeMm = 40, selected } = {}, foldPanel) {
     strip(tris, bottom, shoulder);
     strip(tris, shoulder, lid);
     tris.push(...triangulate(top).map((t) => t.map((i) => lid[i])));
+    splitCounts.push(tris.length - before);
   }
-  return binarySTL(tris, 'Alexandrov Puzzle ' + model.id + ' tape-hinge kit');
+  const stl = binarySTL(tris, 'Alexandrov Puzzle ' + model.id + ' tape-hinge kit');
+  if (!detailed) return stl;
+  const { code, names } = panelNaming(panels);
+  return { panels: stl, splitCounts, panelNames: names, panelCode: code };
 }
 
 // Matching panels share the recessed edge; each face rises to a flat plateau

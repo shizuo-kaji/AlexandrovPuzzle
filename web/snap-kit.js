@@ -1,5 +1,6 @@
 import earcut from './vendor/earcut.js';
 import { OUTLINE, partitionCross } from './geometry.js';
+import { panelNaming } from './panel-names.js';
 import { edgeLength } from './dimensions.js';
 import {
   add,
@@ -134,7 +135,9 @@ const distanceToSegment = (p, a, b) => {
 
 function buildPanels(model, edge, selected) {
   const ids = new Set(selected ?? model.creases.map((c) => c.id));
-  return partitionCross(model.creases.filter((c) => ids.has(c.id))).map((poly) => {
+  const cells = partitionCross(model.creases.filter((c) => ids.has(c.id)));
+  const { names, code } = panelNaming(cells);
+  return cells.map((poly, index) => {
     const loop = poly.map((p) => scale(p, edge)),
       simple = simplified(loop),
       outline = inset(simple, INSET);
@@ -146,7 +149,7 @@ function buildPanels(model, edge, selected) {
         return dot(old, d) > 1e-4 && containsPoint(simple, a);
       });
     if (!valid) throw failure('panel too narrow for a recessed edge');
-    return { loop, outline, studs: [] };
+    return { loop, outline, studs: [], name: names[index], code };
   });
 }
 
@@ -323,11 +326,13 @@ function snapLayout(model, { edgeMm = 40, selected, seamPattern, seamPatterns } 
   return { panels, hinges, seams, hingeLinks, edgeMm };
 }
 
-function rigidPanels(panels, placePanel, name) {
+function rigidPanels(panels, placePanel, name, splitCounts = []) {
   const faces = panels.flatMap((panel) => {
     const place = placePanel(panel);
-    return makePlate(panel.outline, panel.studs.map((m) => m.center))
+    const tris = makePlate(panel.outline, panel.studs.map((m) => m.center))
       .map((t) => t.map(place).reverse());
+    splitCounts.push(tris.length);
+    return tris;
   });
   return binarySTL(faces, name + ' snap panels');
 }
@@ -339,8 +344,12 @@ export function createSnapKit(model, options = {}) {
   const bedPlacement = ([x, y, z]) => [x, 4 * edgeMm - y, z];
   const { lang = 'en' } = options;
   const assemblySVG = placementDrawing(model.id, edgeMm, panels, hinges, seams, lang);
+  const splitCounts = [];
   return {
-    panels: rigidPanels(panels, () => bedPlacement, model.id),
+    panels: rigidPanels(panels, () => bedPlacement, model.id, splitCounts),
+    splitCounts,
+    panelNames: panels.map((p) => p.name),
+    panelCode: panels[0]?.code,
     links: makeLinks(hingeLinks + seams.count),
     assemblySVG,
     hingeLinks,

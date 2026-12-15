@@ -6,7 +6,10 @@ import { inset, simplified } from '../web/fabrication.js';
 import { add, dot, next, norm, scale, sub, unit } from '../web/geometry/polygons.js';
 import { createHingeCoupon, createHingeKit } from '../web/hinge-kit.js';
 import { normalizeHingeSettings } from '../web/hinge-settings.js';
-import { inspectSTL } from './mesh-helpers.mjs';
+import { foldedFrameAt } from '../web/folded-print.js';
+import { indexedMesh } from '../web/three-mf.js';
+import { buildAssembledKitParts } from '../web/assembled-kit.js';
+import { crossings, inspectSTL } from './mesh-helpers.mjs';
 
 async function checkPanels(kit, count) {
   const { shells } = await inspectSTL(kit.panels, { spherical: false });
@@ -35,21 +38,6 @@ async function checkPanels(kit, count) {
     }
   }
   return shells;
-}
-
-// Intersect an axis-aligned line with the triangles in the printed file.
-function crossings(faces, axis, point) {
-  const i = (axis + 1) % 3, j = (axis + 2) % 3;
-  const hits = [];
-  for (const [a, b, c] of faces) {
-    const bi = b[i] - a[i], bj = b[j] - a[j], ci = c[i] - a[i], cj = c[j] - a[j];
-    const det = bi * cj - bj * ci;
-    if (Math.abs(det) < 1e-10) continue;
-    const di = point[i] - a[i], dj = point[j] - a[j];
-    const u = (di * cj - dj * ci) / det, v = (bi * dj - bj * di) / det;
-    if (u >= 0 && v >= 0 && u + v <= 1) hits.push(a[axis] + u * (b[axis] - a[axis]) + v * (c[axis] - a[axis]));
-  }
-  return hits.sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > 1e-5);
 }
 
 async function checkSample(options, axisZ) {
@@ -81,6 +69,129 @@ test('both hinge sizes keep radial clearance at each production shaft height', a
   await checkSample({ completeTargets: ['O1', 'Q0'].map(getPattern) }, 4.8);
   await checkSample({ hingeSettings: { radialClearance: 0.20, bottomRelief: 0 } }, 2.2);
   await checkSample({ hingeSettings: { radialClearance: 0.55, bottomRelief: 0.20 } }, 2.2);
+});
+
+// Slice across the hole at each interval between printed knuckle ends.
+// Each section has four walls: outer, bore, bore, outer. A closed hole
+// would also pass this check, so probe the slit vertically from above.
+function splitBearingSpans(shells, direction, centerline, start, end, axisZ) {
+  const across = 1 - direction;
+  const ends = new Set([start, end]);
+  for (const { faces } of shells) for (const face of faces) for (const point of face) {
+    if (point[direction] > start && point[direction] < end &&
+        Math.abs(point[across] - centerline) < 2 && point[2] > 1.2) ends.add(point[direction]);
+  }
+  const cuts = [...ends].sort((a, b) => a - b), spans = [];
+  for (const [i, lo] of cuts.slice(0, -1).entries()) {
+    const hi = cuts[i + 1], probe = [0, 0, axisZ + 0.001];
+    probe[direction] = (lo + hi) / 2;
+    probe[across] = centerline + 0.01;
+    const owners = shells.map(({ faces }, owner) => ({
+      owner, hits: crossings(faces, across, probe).filter((v) => Math.abs(v - centerline) < 2.5),
+    })).filter(({ hits }) => hits.length);
+    if (!owners.length) continue;
+    assert.equal(owners.length, 1, 'Opposing knuckles occupy the same axial interval');
+    const { owner, hits } = owners[0];
+    assert.equal(hits.length, 4, 'Unobstructed, two-sided bore');
+    assert.ok(Math.abs((hits[1] + hits[2]) / 2 - centerline) < 0.02, 'Bores share the crease axis');
+    const slit = crossings(shells[owner].faces, 2, probe);
+    assert.ok(slit.length && Math.max(...slit) < axisZ, 'Pin can enter from above');
+    spans.push({ length: hi - lo, owner, diameter: hits[2] - hits[1], station: probe[direction] });
+  }
+  return spans;
+}
+
+async function checkInstalledCubePins(model, options, spans) {
+  const assembled = await buildAssembledKitParts('hinge', {
+    model, net: model, options: { ...options, completeTargets: [model] },
+  });
+  const { vertices, triangles } = await indexedMesh(assembled['pins.stl']);
+  // Invert the rigid frame of the panel on the near side of cube crease F3.
+  // The crease axis in the folded model maps to (x, 120, 0) in this frame.
+  const frame = foldedFrameAt(model, 40, 1)([1.5, 2.9]);
+  const origin = frame([0, 0]);
+  const axes = [frame([1, 0]), frame([0, 1]), frame([0, 0], 1)].map((v) => sub(v, origin));
+  const local = vertices.map((v) => axes.map((axis) => dot(sub(v, origin), axis)));
+  const faces = [];
+  for (let i = 0; i < triangles.length; i += 3) {
+    faces.push([local[triangles[i]], local[triangles[i + 1]], local[triangles[i + 2]]]);
+  }
+  for (const { station, diameter } of spans) {
+    const hits = crossings(faces, 1, [station, 120, 0.001]).filter((v) => Math.abs(v - 120) < 2);
+    assert.equal(hits.length, 2, 'One installed shaft at each bearing');
+    assert.ok(Math.abs((hits[0] + hits[1]) / 2 - 120) < 0.01, 'Installed shaft is coaxial');
+    assert.ok(Math.abs((hits[1] - hits[0]) - diameter - 0.05) < 0.01, '0.05 mm nominal diametral interference');
+    const section = crossings(faces, 2, [station, 120.001, 0]).filter((v) => Math.abs(v) < 2);
+    assert.equal(section.length, 2);
+    assert.ok(Math.abs(section[0] + 0.52) < 0.001, 'Installed pin retains its printed flat');
+  }
+}
+
+async function checkPrintedPins(kit) {
+  const { shells } = await inspectSTL(kit.pins);
+  assert.equal(shells.length, kit.pinPlacements.length);
+  assert.equal(shells.length, kit.hingeCount, 'One cylindrical pin per joint');
+  const boxes = shells.map(({ faces }) => {
+    const points = faces.flat();
+    const extent = (k) => [Math.min(...points.map((p) => p[k])), Math.max(...points.map((p) => p[k]))];
+    const [lo, hi] = extent(0), [left, right] = extent(1);
+    const length = hi - lo, center = (left + right) / 2;
+    const position = kit.pinPlacements.find(({ printStart: [x, y] }) =>
+      Math.abs(x - lo) < 1e-4 && Math.abs(y - center) < 1e-4);
+    assert.ok(position && Math.abs(position.lengthMm - length) < 1e-4, 'Loose pin matches its placement drawing');
+    const bedArea = faces.filter((f) => f.every((p) => p[2] === 0)).reduce((sum, [a, b, c]) =>
+      sum + Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2, 0);
+    assert.ok(bedArea > 0.9 * length, 'Every pin has a printable bottom face along its length');
+    const radius = 0.875, belowAxis = 0.52;
+    assert.ok(Math.abs((right - left) - 2 * radius) < 1e-4);
+    assert.ok(Math.abs(extent(2)[1] - (radius + belowAxis)) < 1e-4);
+    const chord = 2 * Math.sqrt(radius ** 2 - belowAxis ** 2);
+    assert.ok(Math.abs(bedArea / length - chord) < 1e-4, 'Flat extends between both end caps');
+    return [lo, hi, left, right];
+  });
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) {
+      const separation = Math.max(b[0] - a[1], a[0] - b[1], b[2] - a[3], a[2] - b[3]);
+      assert.ok(separation >= 1, 'Each loose pin clears every other pin on the bed');
+    }
+  }
+  return boxes;
+}
+
+test('the straight-pin design has split bearings along both leaves of the coupon and a thin production edge', async () => {
+  const options = { edgeMm: 40, hingeSettings: { style: 'filament' } };
+  const cube = getPattern('C0');
+  for (const [make, count, direction, centerline, start, end] of [
+    [createHingeCoupon, 3, 1, 20, 0, 18],
+    [(o) => createHingeKit(cube, o), 6, 0, 120, 40, 80],
+  ]) {
+    const kit = make(options);
+    const panels = await checkPanels(kit, count);
+    const roof = Math.max(...panels.flatMap(({ faces }) => faces.map((f) => Math.max(...f.map((p) => p[2])))));
+    assert.ok(roof < 4, 'Slimmer than the standard 5.05 mm barrel');
+    const scan = (mesh) => splitBearingSpans(mesh, direction, centerline, start, end, 1.8);
+    const spans = scan(panels);
+    assert.equal(new Set(spans.map((s) => s.owner)).size, 2);
+    assert.ok(spans.reduce((sum, s) => sum + s.length, 0) > 0.70 * (end - start - 4.2),
+      'The bearing surface should cover most of the usable edge');
+    const loose = scan(await checkPanels(make({ ...options, hingeSettings: { style: 'filament', boreOffset: 0.10 } }), count));
+    assert.equal(loose.length, spans.length);
+    for (const [i, { diameter }] of spans.entries()) {
+      assert.ok(Math.abs(loose[i].diameter - diameter - 0.15) < 0.015, 'Diametral fit adjustment');
+      assert.ok(Math.abs(diameter - 1.70) < 0.015, 'Preload on a 1.75 mm pin');
+    }
+    await checkPrintedPins(kit);
+    if (count === 6) await checkInstalledCubePins(cube, options, spans);
+  }
+});
+
+test('a multi-column plate keeps long cylindrical pins clear of the next column', async () => {
+  const targets = ['C0', 'T0', 'Q0', 'P0', 'O0'].map(getPattern);
+  const sheet = combinedNet(targets[0], new Set(targets[0].creases.map((c) => c.id)), targets.slice(1));
+  const kit = createHingeKit(sheet, { edgeMm: 55, completeTargets: targets, hingeSettings: { style: 'filament' } });
+  const boxes = await checkPrintedPins(kit);
+  const long = boxes.filter(([lo, hi]) => hi - lo > 15);
+  assert.ok(new Set(long.map(([lo]) => lo)).size >= 2, 'Exercise long pins in multiple columns');
 });
 
 test('hinged cube, initial overlay, and partial fold keep their panels separate', async () => {

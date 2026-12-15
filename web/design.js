@@ -1,16 +1,17 @@
 import { ALL_PATTERNS, PATTERNS, getPattern } from './geometry.js';
 import { DEFAULT_EDGE_MM, isValidEdge } from './dimensions.js';
-import { DEFAULT_HINGE_SETTINGS, normalizeHingeSettings } from './hinge-settings.js';
+import {
+  DEFAULT_HINGE_SETTINGS, HINGE_STYLES, STUDIO_HINGE_SETTINGS, hingeSettingFields, normalizeHingeSettings,
+} from './hinge-settings.js';
 
-const storageKey = 'alexandrov-puzzle.design.v2';
-const defaultTarget = getPattern('O1');
+const storageKey = 'alexandrov-puzzle.design.v3';
+const defaultTarget = getPattern('C0');
+const defaultOverlays = ['T1', 'P1m', 'O0m'];
 const allIds = (p) => p.creases.map((c) => c.id);
 const allFolds = (p) => new Set(allIds(p));
 function loadSaved() {
   try {
-    // Designs saved before the rename use the same format.
-    const saved = localStorage.getItem(storageKey) ?? localStorage.getItem('fold-atlas.design.v2');
-    return JSON.parse(saved) || {};
+    return JSON.parse(localStorage.getItem(storageKey)) || {};
   } catch {
     return {};
   }
@@ -32,12 +33,15 @@ function kitPresentation(mode, pose) {
   return 'bed';
 }
 function restoreHingeSettings(saved, params) {
-  const settings = { ...DEFAULT_HINGE_SETTINGS };
-  for (const key of Object.keys(settings)) {
+  const fallbackStyle = params ? DEFAULT_HINGE_SETTINGS.style : STUDIO_HINGE_SETTINGS.style;
+  const storedStyle = params ? params.get('style') : saved?.style;
+  const style = HINGE_STYLES.includes(storedStyle) ? storedStyle : fallbackStyle;
+  const settings = normalizeHingeSettings({ style });
+  for (const key of Object.keys(hingeSettingFields(style))) {
     const raw = params ? params.get(key) : saved?.[key];
     if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) continue;
     try {
-      settings[key] = normalizeHingeSettings({ [key]: Number(raw) })[key];
+      settings[key] = normalizeHingeSettings({ style, [key]: raw })[key];
     } catch {
       // Keep the default for obsolete or malformed fields in a saved design.
     }
@@ -49,7 +53,7 @@ function start() {
     q = new URL(location.href).searchParams,
     shared = q.has('pattern');
   const model = getPattern(shared ? q.get('pattern') : saved.pattern) || defaultTarget;
-  const initialOverlays = shared ? (q.get('overlay') || '').split('.') : saved.overlay || ['Q0'];
+  const initialOverlays = shared ? (q.get('overlay') || '').split('.') : saved.overlay || defaultOverlays;
   const empty = shared ? q.get('empty') === '1' : saved.empty === true;
   const overlays = Array.isArray(initialOverlays) ? initialOverlays.map(getPattern).filter(Boolean) : [];
   const patterns = empty ? [] : [...new Set([model, ...overlays])];
@@ -69,7 +73,7 @@ function start() {
   const edge = Number(shared ? q.get('mm') : saved.edge);
   const storedMode = shared ? q.get('size') : saved.edgeMode;
   // Older designs recorded 60 mm even when the user never edited the field.
-  const custom = storedMode === 'manual' || (storedMode !== 'auto' && edge !== DEFAULT_EDGE_MM);
+  const custom = storedMode === 'manual' || (storedMode !== 'auto' && edge !== DEFAULT_EDGE_MM && edge !== 60);
   const edgeMode = isValidEdge(edge) && custom ? 'manual' : 'auto';
   const progress = shared ? (q.has('pose') ? Number(q.get('pose')) : 100) : saved.progress;
   const lang = q.get('lang') || saved.lang || (navigator.language.startsWith('ja') ? 'ja' : 'en');
@@ -228,8 +232,10 @@ export function designURL() {
   if (state.viewMode !== 'fold') q.set('view', state.viewMode);
   if (state.viewSample) q.set('sample', '1');
   if (state.kitPose === 'assembled') q.set('assembled', '1');
+  const defaults = normalizeHingeSettings({ style: state.hingeSettings.style });
+  if (defaults.style !== DEFAULT_HINGE_SETTINGS.style) q.set('style', defaults.style);
   for (const [key, value] of Object.entries(state.hingeSettings)) {
-    if (value !== DEFAULT_HINGE_SETTINGS[key]) q.set(key, value);
+    if (value !== defaults[key]) q.set(key, value);
   }
   return url.href;
 }

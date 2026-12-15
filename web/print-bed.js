@@ -1,7 +1,7 @@
 const quarter = Math.PI / 2;
 const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
-function convexHull(points) {
+export function convexHull(points) {
   const sorted = Array.from(points).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const unique = sorted.filter((p, i) => !i || p[0] !== sorted[i - 1][0] || p[1] !== sorted[i - 1][1]);
   if (unique.length <= 2) return unique;
@@ -61,4 +61,24 @@ export function squareBedPlacement(points) {
   }
   const { angle, cos, sin, minX, minY, width, depth } = best;
   return { angle, cos, sin, minX, minY, width, depth };
+}
+
+// The minimum-size search and 3MF export must count separately printed pins
+// in the same position. Leave 5 mm between consecutive part groups.
+export function measurePrintGroups(vertexGroups, keepOrientation = false) {
+  const points = [], offsets = [];
+  let right = 0, height = 0;
+  for (const vertices of vertexGroups) {
+    const left = vertices.reduce((x, p) => Math.min(x, p[0]), Infinity);
+    const dx = offsets.length ? right + 5 - left : 0;
+    offsets.push(dx);
+    right = -Infinity;
+    for (const [x, y, z] of vertices) {
+      points.push([x + dx, y]);
+      right = Math.max(right, x + dx);
+      height = Math.max(height, z);
+    }
+  }
+  const placement = keepOrientation ? bounds(points, 0) : squareBedPlacement(points);
+  return { ...placement, height, offsets };
 }

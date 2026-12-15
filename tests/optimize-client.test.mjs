@@ -46,3 +46,14 @@ test('the selected patterns and edited creases determine the automatic edge', as
   assert.equal(await minimum(ALL_PATTERNS.map((p) => p.id)), null);
   assert.equal(await minimum([]), null);
 });
+
+test('a size that fits reaches the caller before the smallest one', async () => {
+  const selections = { C0: getPattern('C0').creases.map((c) => c.id) };
+  const events = [];
+  const edgeMm = await searchMinimumHingeEdge({ patterns: ['C0'], selections, hingeSettings: { style: 'sprung' } },
+    { onProgress: (p) => events.push(p) });
+  assert.equal(edgeMm, 40);
+  const bound = events.find((p) => p.phase === 'bound');
+  assert.ok(bound && bound.edgeMm >= 40);
+  assert.ok(events.indexOf(bound) < events.length - 1 || bound.edgeMm === 40);
+});

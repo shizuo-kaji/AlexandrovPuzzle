@@ -6,8 +6,8 @@ import { DEFAULT_EDGE_MM, MAX_EDGE_MM, MIN_EDGE_MM } from './dimensions.js';
 import { searchHingeDesign, searchMinimumHingeEdge } from './optimize-client.js';
 import { state, full, linesFor, overlayLayers, togglePattern, applyHingeDesign, designURL, persist, libraryPatterns, setPatternMirror,
   resolveMinimumEdge, setManualEdge, useMinimumEdge, setViewMode, isKitView, setKitPose, hasFitSample, fabricationRequest } from './design.js';
-import { DEFAULT_HINGE_SETTINGS, HINGE_SETTINGS, normalizeHingeSettings } from './hinge-settings.js';
-import { initStudioControls } from './studio-controls.js';
+import { hingeSettingFields, normalizeHingeSettings } from './hinge-settings.js';
+import { fillHingeStyles, initStudioControls, showHingeSettings } from './studio-controls.js';
 import { analyzeNet } from './metrics.js';
 import { drawNet, highlightCrease, markMeasurement } from './net.js';
 import { prepareExport } from './prepare-export.js';
@@ -496,12 +496,15 @@ function configureEdgeInput(input) {
   input.min = MIN_EDGE_MM;
   input.max = MAX_EDGE_MM;
 }
-let minimumKey, minimumController, minimumEdge, minimumStatus = 'empty';
+// 'refining' means minimumEdge is a size known to fit while the search looks
+// for a smaller one, up to minimumChecked.
+let minimumKey, minimumController, minimumEdge, minimumChecked, minimumStatus = 'empty';
+const minimumKnown = () => minimumStatus === 'ready' || minimumStatus === 'refining';
 const isHingeExport = () => state.format === 'kit' && state.method === 'hinge';
 function drawEdgeGuidance() {
   const messages = { empty: 'noHingeFolds', checking: 'checkingMinimum', none: 'noHingeSize', error: 'minimumError' };
-  const text = minimumStatus === 'ready'
-    ? t('hingeMinimum').replace('{size}', minimumEdge)
+  const text = minimumStatus === 'ready' ? t('hingeMinimum').replace('{size}', minimumEdge)
+    : minimumStatus === 'refining' ? t('hingeRefining').replace('{size}', minimumEdge).replace('{at}', minimumChecked)
     : t(messages[minimumStatus]);
   const waitingForAuto = minimumStatus === 'checking' && state.edgeMode === 'auto';
   for (const [field, context] of [['design-size', 'design'], ['edge-mm', 'export']]) {
@@ -509,16 +512,16 @@ function drawEdgeGuidance() {
     if (!input) continue;
     const hint = byId(context + '-minimum');
     if (hint.textContent !== text) hint.textContent = text;
-    input.min = context === 'export' && isHingeExport() && minimumStatus === 'ready' ? minimumEdge : MIN_EDGE_MM;
+    input.min = context === 'export' && isHingeExport() && minimumKnown() ? minimumEdge : MIN_EDGE_MM;
     if (!input.matches(':focus') || !input.dataset.editing) input.value = waitingForAuto ? '' : state.edge;
     input.placeholder = waitingForAuto ? '…' : '';
-    byId(context + '-use-minimum').hidden = minimumStatus !== 'ready' ||
+    byId(context + '-use-minimum').hidden = !minimumKnown() ||
       (state.edgeMode === 'auto' && Number(input.value) === minimumEdge);
   }
   const download = byId('download-file');
   if (download && !pendingExport) {
     const hingeBlocked = isHingeExport() && (minimumStatus === 'checking' || minimumStatus === 'none' ||
-      (minimumStatus === 'ready' && Number(byId('edge-mm').value) < minimumEdge));
+      (minimumKnown() && Number(byId('edge-mm').value) < minimumEdge));
     download.disabled = waitingForAuto || hingeBlocked || (state.format === 'solid' && !full());
   }
   const footprint = byId('panel-footprint');
@@ -543,9 +546,24 @@ async function updateMinimumForDesign() {
   minimumStatus = 'checking';
   const controller = new AbortController();
   minimumController = controller;
+  // A size that fits can arrive long before the smallest one does. Use it
+  // at once, and show how far the search for a smaller size has got.
+  const onProgress = ({ phase, edgeMm }) => {
+    if (controller.signal.aborted) return;
+    if (phase === 'bound') {
+      minimumEdge = minimumChecked = edgeMm;
+      minimumStatus = 'refining';
+      resolveMinimumEdge(edgeMm);
+      drawPreview();
+      if (byId('editor-dialog').open) drawEditor();
+    } else if (phase === 'fit' && minimumStatus === 'refining') {
+      minimumChecked = edgeMm;
+      drawEdgeGuidance();
+    }
+  };
   try {
     const result = await searchMinimumHingeEdge({ patterns: patterns.map((p) => p.id), selections, hingeSettings },
-      { signal: controller.signal });
+      { signal: controller.signal, onProgress });
     if (controller.signal.aborted) return;
     minimumEdge = result;
     minimumStatus = result === null ? 'none' : 'ready';
@@ -560,7 +578,7 @@ async function updateMinimumForDesign() {
   persist();
 }
 function restoreMinimum() {
-  if (minimumStatus !== 'ready') return;
+  if (!minimumKnown()) return;
   useMinimumEdge(minimumEdge);
   clearReadyDownload();
   drawPreview();
@@ -666,7 +684,8 @@ function exportNote() {
       : t('solidNote') + (state.model.id.startsWith('Q') ? ' ' + t('qNote') : '');
   if (state.format === 'kit')
     return (state.kitPose === 'assembled' ? t('kitExportsFlat') + ' ' : '') +
-      t(state.method + 'Note') + ' ' + t(state.fileType === '3mf' ? 'kit3mfNote' : 'kitZipNote');
+      t(state.method === 'hinge' ? 'hingeHint_' + state.hingeSettings.style : state.method + 'Note') +
+      ' ' + t(state.fileType === '3mf' ? 'kit3mfNote' : 'kitZipNote');
   if (!state.patterns.length)
     return state.lang === 'ja'
       ? '折り線を入れず、十字形の外周を原寸で出力します。'
@@ -677,10 +696,15 @@ function drawExport() {
   clearReadyDownload();
   const disabled = state.format === 'solid' && !full();
   const stlPackage = state.format === 'kit' ? 'ZIP' : 'STL';
-  const fileLabel = state.format === 'pdf' ? 'PDF' : state.fileType === '3mf' ? '3MF' : stlPackage;
+  const rpinTwoPlate = state.format === 'kit' && state.method === 'hinge' &&
+    state.hingeSettings.style === 'rpin' && state.hingeSettings.plateLayout === 'two-plate';
+  const fileLabel = state.format === 'pdf' ? 'PDF' : rpinTwoPlate && !state.viewSample ? 'ZIP' : state.fileType === '3mf' ? '3MF' : stlPackage;
   const modelIds = state.patterns.length ? state.patterns.map((p) => p.id).join(' + ') : t('blank');
   const hasSample = state.format === 'kit' && hasFitSample(state.method);
   const sampleFirst = hasSample && state.viewSample;
+  // Print-in-place pins join the panels as they print: none can be redone alone.
+  // Print-in-place hinges join the panels into one or two pieces.
+  const canReprint = state.format === 'kit' && !(state.method === 'hinge' && ['standard', 'rpin'].includes(state.hingeSettings.style));
   function downloadButton(sample, primary) {
     const label = t(sample ? 'coupon' : sampleFirst ? 'downloadFullKit' : 'downloadFile').replace('{file}', fileLabel);
     return '<button id="' + (sample ? 'coupon-download' : 'download-file') + '" class="' +
@@ -741,7 +765,18 @@ function drawExport() {
               '</option>',
           )
           .join('') +
-        '</select></div>'
+        '</select></div>' + (state.method === 'hinge'
+          ? '<div class="field-row"><label for="export-hinge-style">' + t('hingeStyle') +
+            '</label><select id="export-hinge-style"></select></div>' + (state.hingeSettings.style === 'rpin'
+              ? '<div class="field-row"><label for="export-rpin-plates">' + t('plateLayout') +
+                '</label><select id="export-rpin-plates">' + hingeSettingFields('rpin').plateLayout.options.map((o) =>
+                  '<option value="' + o + '"' + (state.hingeSettings.plateLayout === o ? ' selected' : '') + '>' + t('plateLayout_' + o) + '</option>').join('') +
+                '</select></div><div class="field-row"><label for="export-rpin-profile">' + t('coneProfile') +
+                '</label><select id="export-rpin-profile">' + hingeSettingFields('rpin').coneProfile.options.map((o) =>
+                  '<option value="' + o + '"' + (state.hingeSettings.coneProfile === o ? ' selected' : '') + '>' + t('coneProfile_' + o) + '</option>').join('') +
+                '</select></div>'
+              : '')
+          : '')
       : '') +
     (state.format === 'pdf' || (state.format === 'kit' && state.fileType !== '3mf')
       ? '<div class="field-row"><label for="paper-size">' +
@@ -755,6 +790,7 @@ function drawExport() {
     exportNote() +
     '</p>' +
     (hasSample ? downloadButton(!sampleFirst, false) : '') +
+    (canReprint ? '<button class="text-btn reprint-open" id="reprint-open" aria-haspopup="dialog">' + t('reprintOpen') + '</button>' : '') +
     '<p id="export-error" class="hint error" role="alert"></p><div class="bottom-action">' +
     downloadButton(sampleFirst, true) + '</div>';
   byId('file-type')?.addEventListener('change', (e) => {
@@ -762,6 +798,33 @@ function drawExport() {
     drawExport();
     byId('file-type').focus();
   });
+  const styleSelect = byId('export-hinge-style');
+  if (styleSelect) {
+    fillHingeStyles(styleSelect, state.hingeSettings.style, state.lang);
+    styleSelect.onchange = () => {
+      changeHingeStyle(styleSelect.value);
+      drawExport();
+      byId('export-hinge-style').focus();
+    };
+  }
+  const platesSelect = byId('export-rpin-plates');
+  if (platesSelect) {
+    platesSelect.onchange = () => {
+      applyHingeSettings(normalizeHingeSettings({ ...state.hingeSettings, plateLayout: platesSelect.value }));
+      showHingeSettings(state.hingeSettings, state.lang);
+      drawExport();
+      byId('export-rpin-plates').focus();
+    };
+  }
+  const profileSelect = byId('export-rpin-profile');
+  if (profileSelect) {
+    profileSelect.onchange = () => {
+      applyHingeSettings(normalizeHingeSettings({ ...state.hingeSettings, coneProfile: profileSelect.value }));
+      showHingeSettings(state.hingeSettings, state.lang);
+      drawExport();
+      byId('export-rpin-profile').focus();
+    };
+  }
   const edgeInput = byId('edge-mm');
   configureEdgeInput(edgeInput);
   byId('export-use-minimum').onclick = restoreMinimum;
@@ -786,7 +849,30 @@ function drawExport() {
     };
   if (byId('coupon-download')) byId('coupon-download').onclick = () => download(true);
   byId('download-file').onclick = () => download(false);
+  if (byId('reprint-open')) byId('reprint-open').onclick = openReprintDialog;
   drawEdgeGuidance();
+}
+// Reprint the panels of this kit that failed, on a fresh plate away from
+// where they printed.
+async function openReprintDialog() {
+  const input = byId('edge-mm');
+  if (!input.validity.valid) {
+    byId('export-error').textContent = t('invalidSize');
+    input.focus();
+    return;
+  }
+  const { lang, paper, fileType, ...request } = fabricationRequest(false);
+  const style = state.method === 'hinge' ? state.hingeSettings.style : undefined;
+  const { openReprint } = await import('./reprint-view.js');
+  const { kitFileLabel } = await import('./export-design.js');
+  const ids = state.patterns.map((p) => p.id);
+  openReprint({
+    dialog: byId('reprint-dialog'),
+    content: byId('reprint-content'),
+    request, lang: state.lang, t, icon, dialogHead,
+    summary: [ids.join(' + ') || t('blank'), state.edge + ' mm', t(state.method) + (style ? '・' + t('hingeStyle_' + style) : '')].join(' · '),
+    fileBase: 'AlexandrovPuzzle-' + (ids.join('+') || 'blank') + '-' + kitFileLabel(state.method, style) + '-' + state.edge + 'mm',
+  });
 }
 let pendingExport, readyDownload;
 function clearReadyDownload() {
@@ -976,13 +1062,15 @@ byId('preview-hinge-sample').onclick = () => {
   byId('model-canvas').focus();
 };
 const tuningFields = byId('hinge-fields');
-function syncHingeFields() {
-  for (const input of $all('[data-hinge-param]', tuningFields)) {
-    input.value = state.hingeSettings[input.dataset.hingeParam];
-    input.removeAttribute('aria-invalid');
-  }
-  byId('hinge-validation').hidden = true;
+function changeHingeStyle(style) {
+  applyHingeSettings(normalizeHingeSettings({ style }));
+  showHingeSettings(state.hingeSettings, state.lang);
 }
+byId('hinge-style').onchange = (e) => {
+  stop();
+  setViewMode('hinge', state.viewSample);
+  changeHingeStyle(e.target.value);
+};
 function applyHingeSettings(settings) {
   state.hingeSettings = settings;
   clearReadyDownload();
@@ -990,12 +1078,18 @@ function applyHingeSettings(settings) {
   drawPreview();
   persist();
 }
+tuningFields.addEventListener('change', (e) => {
+  const select = e.target, key = select.dataset.hingeParam;
+  if (select.tagName === 'SELECT' && key) {
+    applyHingeSettings(normalizeHingeSettings({ ...state.hingeSettings, [key]: select.value }));
+  }
+});
 tuningFields.addEventListener('input', (e) => {
   const input = e.target, key = input.dataset.hingeParam;
   if (!key) return;
   const message = byId('hinge-validation');
   if (!input.validity.valid) {
-    const bounds = HINGE_SETTINGS[key];
+    const bounds = hingeSettingFields(state.hingeSettings.style)[key];
     message.textContent = t('hingeParamRange').replace('{min}', bounds.min)
       .replace('{max}', bounds.max).replace('{step}', bounds.step);
     message.hidden = false;
@@ -1017,8 +1111,7 @@ tuningFields.addEventListener('focusout', (e) => {
   }
 });
 byId('hinge-reset').onclick = () => {
-  applyHingeSettings({ ...DEFAULT_HINGE_SETTINGS });
-  syncHingeFields();
+  changeHingeStyle(state.hingeSettings.style);
 };
 byId('pattern-clear').onclick = () => {
   if (state.patterns.length) {
@@ -1108,7 +1201,7 @@ document.addEventListener('visibilitychange', () => {
 });
 applyIcons();
 initStudioControls();
-syncHingeFields();
+showHingeSettings(state.hingeSettings, state.lang);
 languageUI();
 syncModel();
 keepPatternVisible();

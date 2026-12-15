@@ -46,7 +46,7 @@ async function runSearch(request, { signal = new AbortController().signal, onPro
     signal.throwIfAborted();
     const step = search.next();
     if (step.done) return step.value;
-    if (performance.now() >= nextPaint || step.value.checked === step.value.total) {
+    if (performance.now() >= nextPaint || step.value.checked === step.value.total || step.value.phase === 'bound') {
       onProgress?.(step.value);
       await new Promise((resolve) => setTimeout(resolve, 0));
       nextPaint = performance.now() + 30;

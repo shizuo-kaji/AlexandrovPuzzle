@@ -1,5 +1,5 @@
 import { zipFiles } from './archive.js';
-import { squareBedPlacement } from './print-bed.js';
+import { measurePrintGroups } from './print-bed.js';
 
 const xml = '<?xml version="1.0" encoding="UTF-8"?>';
 const contentTypes = xml + `
@@ -16,7 +16,10 @@ const relationships = xml + `
 // vertex index between adjacent triangles, including the walls of small bores.
 export async function indexedMesh(stl) {
   const data = new DataView(await stl.arrayBuffer());
-  const count = data.getUint32(80, true);
+  return indexFacets(data, 0, data.getUint32(80, true));
+}
+
+function indexFacets(data, first, count) {
   const indices = new Map(),
     vertices = [],
     triangles = new Uint32Array(count * 3);
@@ -37,7 +40,7 @@ export async function indexedMesh(stl) {
     return index;
   }
   for (let i = 0; i < count; i++) {
-    const offset = 96 + 50 * i;
+    const offset = 96 + 50 * (first + i);
     for (let j = 0; j < 3; j++) triangles[3 * i + j] = vertex(offset + 12 * j);
   }
   return {
@@ -49,22 +52,36 @@ export async function indexedMesh(stl) {
 }
 
 // The viewport and 3MF use the same facets, material offsets and bed rotation.
-export async function placedMeshes(parts) {
-  const groups = [];
-  let nextX = 0;
+// panelCounts marks parts packed on the bed by their builder; panelSplits
+// gives the panels of a part and their names (see buildKitParts).
+export async function placedMeshes(parts, panelCounts, panelSplits) {
+  const groups = [], footprints = [];
   for (const [name, stl] of Object.entries(parts)) {
-    const { vertices, triangles, minX, maxX } = await indexedMesh(stl);
-    // Each material group stays selectable and can be printed separately. An
-    // offset keeps the TPU link array clear of the panels when imported together.
-    const dx = groups.length ? nextX - minX : 0;
-    for (const p of vertices) p[0] += dx;
-    nextX = maxX + dx + 5;
-    groups.push({ name: name.replace(/\.stl$/, ''), vertices, triangles });
+    const split = panelSplits?.[name];
+    const counts = split?.counts ?? panelCounts?.[name];
+    const meshes = [];
+    if (counts) {
+      // The STL records complete panels consecutively in the assembly map's
+      // order. Keep them independently selectable in a slicer on any bed.
+      const data = new DataView(await stl.arrayBuffer());
+      let first = 0;
+      for (const [i, count] of counts.entries()) {
+        meshes.push({ name: split?.names[i] ?? 'panel-' + (i + 1), ...indexFacets(data, first, count) });
+        first += count;
+      }
+      if (first !== data.getUint32(80, true)) throw new Error('Incomplete snap panel mesh.');
+    } else {
+      meshes.push({ name: name.replace(/\.stl$/, ''), ...await indexedMesh(stl) });
+    }
+    groups.push(...meshes);
+    footprints.push(meshes.length === 1 ? meshes[0].vertices : meshes.flatMap((mesh) => mesh.vertices));
   }
-  const { cos, sin, minX, minY } = squareBedPlacement(groups.flatMap((g) => g.vertices));
-  for (const group of groups) {
-    for (const p of group.vertices) {
-      const [x, y] = p;
+  const [firstName] = Object.keys(parts);
+  const prepacked = footprints.length === 1 && Boolean(panelCounts?.[firstName]);
+  const { cos, sin, minX, minY, offsets } = measurePrintGroups(footprints, prepacked);
+  for (const [index, points] of footprints.entries()) {
+    for (const p of points) {
+      const x = p[0] + offsets[index], y = p[1];
       p[0] = Math.max(0, x * cos - y * sin - minX);
       p[1] = Math.max(0, x * sin + y * cos - minY);
     }
@@ -72,8 +89,12 @@ export async function placedMeshes(parts) {
   return groups;
 }
 
-export async function create3MF(parts) {
-  const groups = await placedMeshes(parts);
+export async function create3MF(parts, panelCounts, panelSplits) {
+  return createPlaced3MF(await placedMeshes(parts, panelCounts, panelSplits));
+}
+
+// Already arranged objects keep their independent slicer names and coordinates.
+export async function createPlaced3MF(groups) {
   const objects = [], items = [];
   for (const [index, { name, vertices, triangles }] of groups.entries()) {
     const id = index + 1;

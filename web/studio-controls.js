@@ -1,20 +1,37 @@
-import { HINGE_SETTINGS } from './hinge-settings.js';
+import { HINGE_STYLES, hingeSettingFields } from './hinge-settings.js';
 import { strings } from './strings.js';
 
-function hingeField(key, bounds) {
+function hingeField(key, bounds, value, lang) {
   const field = document.createElement('div');
-  field.className = 'hinge-field';
+  const id = 'hinge-' + key;
   const label = document.createElement('label');
   const hint = document.createElement('p');
-  const id = 'hinge-' + key;
   label.htmlFor = id;
   label.dataset.i = key;
   hint.id = id + '-hint';
   hint.dataset.i = key + 'Hint';
-  const language = strings[document.documentElement.lang] || strings.ja;
-  label.textContent = language[key];
-  hint.textContent = language[key + 'Hint'];
+  label.textContent = strings[lang][key];
+  hint.textContent = strings[lang][key + 'Hint'];
 
+  if (bounds.options) {
+    field.className = 'hinge-field hinge-style-field';
+    const select = document.createElement('select');
+    select.id = id;
+    select.dataset.hingeParam = key;
+    select.setAttribute('aria-describedby', hint.id);
+    for (const opt of bounds.options) {
+      const option = document.createElement('option');
+      option.value = opt;
+      option.dataset.i = key + '_' + opt;
+      option.textContent = strings[lang][option.dataset.i];
+      select.append(option);
+    }
+    select.value = value;
+    field.append(label, select, hint);
+    return field;
+  }
+
+  field.className = 'hinge-field';
   const control = document.createElement('div');
   control.className = 'hinge-number';
   const input = document.createElement('input');
@@ -25,6 +42,7 @@ function hingeField(key, bounds) {
   input.max = bounds.max;
   input.step = bounds.step;
   input.defaultValue = bounds.default;
+  input.value = value;
   input.dataset.hingeParam = key;
   input.setAttribute('aria-describedby', hint.id + ' ' + id + '-unit');
   const unit = document.createElement('span');
@@ -35,10 +53,31 @@ function hingeField(key, bounds) {
   return field;
 }
 
-export function initStudioControls() {
-  const fields = document.getElementById('hinge-fields');
-  fields.replaceChildren(...Object.entries(HINGE_SETTINGS).map(([key, bounds]) => hingeField(key, bounds)));
+export function fillHingeStyles(select, style, lang) {
+  select.replaceChildren(...HINGE_STYLES.map((id) => {
+    const option = document.createElement('option');
+    option.value = id;
+    option.dataset.i = 'hingeStyle_' + id;
+    option.textContent = strings[lang][option.dataset.i];
+    return option;
+  }));
+  select.value = style;
+}
 
+export function showHingeSettings(settings, lang) {
+  const { style } = settings;
+  fillHingeStyles(document.getElementById('hinge-style'), style, lang);
+  const hint = document.getElementById('hinge-style-hint');
+  hint.dataset.i = 'hingeHint_' + style;
+  hint.textContent = strings[lang][hint.dataset.i];
+  const fields = document.getElementById('hinge-fields');
+  fields.replaceChildren(...Object.entries(hingeSettingFields(style)).map(
+    ([key, bounds]) => hingeField(key, bounds, settings[key], lang),
+  ));
+  document.getElementById('hinge-validation').hidden = true;
+}
+
+export function initStudioControls() {
   const tabs = [...document.querySelectorAll('#design-tabs [role="tab"]')];
   function selectTab(selected) {
     for (const tab of tabs) {

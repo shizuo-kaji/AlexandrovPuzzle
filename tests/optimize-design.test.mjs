@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ALL_PATTERNS, getPattern } from '../web/geometry.js';
 import { createHingeKit, hingeSizeBounds } from '../web/hinge-kit.js';
-import { findBestHingeDesign, hingeDesignSearch } from '../web/optimize-design.js';
+import { findBestHingeDesign, hingeDesignSearch, searchTicks, sizeLadder } from '../web/optimize-design.js';
 import { combinedNet } from '../web/net.js';
 import { MIN_EDGE_MM } from '../web/dimensions.js';
 
@@ -81,4 +81,67 @@ test('CTQ compares all sixteen independent orientations with one symmetric cube 
   assert.deepEqual(bounds.at(-1), { phase: 'bounds', checked: 16, total: 16 });
   assert.deepEqual(result.patterns, ['C0', 'T0', 'Q1']);
   assert.equal(result.edgeMm, 39.8);
+});
+
+function runTicks(start, stride, fits) {
+  const calls = [], events = [];
+  const search = searchTicks(start, stride, (tick) => {
+    calls.push(tick);
+    return fits(tick);
+  });
+  let step = search.next();
+  while (!step.done) {
+    events.push(step.value);
+    step = search.next();
+  }
+  return { result: step.value, calls, events };
+}
+
+test('the size ladder climbs by at most 15% to the largest size, on the stride', () => {
+  for (const [start, stride] of [[200, 1], [352, 1], [2990, 1], [400, 50]]) {
+    const ladder = sizeLadder(start, stride);
+    assert.equal(ladder[0], start);
+    assert.equal(ladder.at(-1), 3000);
+    assert.ok(ladder.length <= 21);
+    for (const [i, tick] of ladder.entries()) {
+      assert.equal(tick % stride, 0);
+      if (i) assert.ok(tick > ladder[i - 1] && tick <= Math.ceil(ladder[i - 1] * 1.15 / stride) * stride);
+    }
+  }
+});
+
+test('a kit that fits at no size is ruled out on the ladder, without a fine scan', () => {
+  const { result, calls } = runTicks(352, 1, () => false);
+  assert.equal(result, null);
+  assert.deepEqual(calls, sizeLadder(352));
+});
+
+test('the first rung that fits is yielded at once, then the scan finds the smallest size', () => {
+  const { result, calls, events } = runTicks(352, 1, (tick) => tick >= 597);
+  assert.equal(result, 597);
+  const bounds = events.filter((e) => e.phase === 'bound');
+  assert.equal(bounds.length, 1);
+  assert.ok(bounds[0].edgeMm >= 59.7 && bounds[0].edgeMm <= 59.7 * 1.15 + 0.1);
+  // No size is built twice, and every size below the result was tried.
+  assert.equal(new Set(calls).size, calls.length);
+  for (let tick = 352; tick < 597; tick++) assert.ok(calls.includes(tick));
+  for (const e of events) assert.ok(e.checked < e.total);
+
+  // A kit that fits at its first size needs one build and reports no bound.
+  const first = runTicks(352, 1, () => true);
+  assert.equal(first.result, 352);
+  assert.deepEqual(first.calls, [352]);
+  assert.ok(!first.events.some((e) => e.phase === 'bound'));
+
+  // The sprung-cheek stride is kept throughout.
+  const sprung = runTicks(400, 50, (tick) => tick >= 1100);
+  assert.equal(sprung.result, 1100);
+  assert.ok(sprung.calls.every((tick) => tick % 50 === 0));
+});
+
+test('a kit that fits only at isolated sizes is found when a rung lands on one', () => {
+  // Double-cone latches for C0 + T1 + P1m + O0m fit at 288 mm and not at 300.
+  assert.equal(runTicks(352, 1, (tick) => tick === 2880).result, 2880);
+  // Between the rungs it is missed: the search reports no size.
+  assert.equal(runTicks(352, 1, (tick) => tick === 2700).result, null);
 });

@@ -8,7 +8,8 @@ self.onmessage = ({ data }) => {
     while (!step.done) {
       const progress = step.value;
       const now = performance.now();
-      if (now - lastUpdate >= 80 || progress.checked === progress.total) {
+      // A size known to fit is a result in its own right: never drop it.
+      if (now - lastUpdate >= 80 || progress.checked === progress.total || progress.phase === 'bound') {
         self.postMessage({ progress });
         lastUpdate = now;
       }

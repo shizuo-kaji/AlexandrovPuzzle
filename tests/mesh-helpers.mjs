@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 
+// Undo the numbered panel's bed rotation and translation on an STL vertex.
+export function assemblyPoint({ cos, sin, dx, dy }, [x, y, z]) {
+  return [cos * (x - dx) + sin * (y - dy), cos * (y - dy) - sin * (x - dx), z];
+}
+
 export async function inspectSTL(blob, { spherical = true } = {}) {
   assert.equal(blob.type, 'model/stl');
   const bytes = new DataView(await blob.arrayBuffer());
@@ -63,4 +68,19 @@ export async function inspectSTL(blob, { spherical = true } = {}) {
     Math.max(...coords.map((p) => p[i])),
   ]);
   return { count, components, bounds, points: coords, shells };
+}
+
+// Intersect an axis-aligned line with the triangles in the printed file.
+export function crossings(faces, axis, point) {
+  const i = (axis + 1) % 3, j = (axis + 2) % 3;
+  const hits = [];
+  for (const [a, b, c] of faces) {
+    const bi = b[i] - a[i], bj = b[j] - a[j], ci = c[i] - a[i], cj = c[j] - a[j];
+    const det = bi * cj - bj * ci;
+    if (Math.abs(det) < 1e-10) continue;
+    const di = point[i] - a[i], dj = point[j] - a[j];
+    const u = (di * cj - dj * ci) / det, v = (bi * dj - bj * di) / det;
+    if (u >= 0 && v >= 0 && u + v <= 1) hits.push(a[axis] + u * (b[axis] - a[axis]) + v * (c[axis] - a[axis]));
+  }
+  return hits.sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > 1e-5);
 }

@@ -1,12 +1,30 @@
 import { ALL_PATTERNS, SHAPE_FAMILIES } from './geometry.js';
 import { MIN_EDGE_MM, MAX_EDGE_MM } from './dimensions.js';
 import { combinedNet, selectedNet } from './net.js';
-import { createHingeKit, hingeSizeBounds } from './hinge-kit.js';
+import { createHingeKit, hingeKitFits, hingeSizeBounds } from './hinge-kit.js';
 
 // The edge field accepts tenths of a millimeter. Integer ticks avoid
 // floating-point drift, including at the last supported size.
 const ticksPerMm = 10;
 const firstTick = MIN_EDGE_MM * ticksPerMm, lastTick = MAX_EDGE_MM * ticksPerMm;
+// The sprung-cheek planner can take seconds to rule out a size near its
+// smallest, and its size bound is loose. Its scan steps through multiples of
+// 5 mm and asks the planner for a shorter search; a layout that this search
+// finds is the one the full search builds.
+const strideFor = (hingeSettings) => {
+  if (hingeSettings?.style === 'sprung') return 5 * ticksPerMm;
+  if (hingeSettings?.style === 'rpin') return 1 * ticksPerMm;
+  return 1;
+};
+
+// Ticks from start, on multiples of the stride, up to the first that passes.
+function* scanTicks(start, stride, passes) {
+  for (let tick = Math.ceil(start / stride) * stride; ; tick += stride) {
+    const at = Math.min(tick, lastTick);
+    if (yield* passes(at)) return at;
+    if (at === lastTick) return null;
+  }
+}
 
 function earliestHingeTick(minimum) {
   // Round toward feasibility at an exact tick. The real fit is checked below.
@@ -22,18 +40,61 @@ function tryHingeKit(net, options) {
   }
 }
 
+// Sizes from the start up to the largest, each about 15% above the last,
+// on multiples of the stride.
+export function sizeLadder(start, stride = 1) {
+  const ticks = [];
+  for (let tick = start; ; tick = Math.ceil(tick * 1.15)) {
+    const at = Math.min(lastTick, Math.ceil(tick / stride) * stride);
+    if (!ticks.includes(at)) ticks.push(at);
+    if (at === lastTick) return ticks;
+  }
+}
+
+// The first tick from start, on the stride, at which fits(tick) holds.
+// A plain scan can take hours: double-cone perimeter latches, for one, fit
+// C0 + T1 + P1m + O0m only from 278.1 mm to about 295 mm, and each failed
+// size below costs seconds.
+// So first climb a ladder of sizes, each about 15% above the last: small
+// builds are cheap, and the ladder reaches the largest size in some twenty
+// steps. If no rung fits, report no size. This can miss a kit that fits
+// only at a few sizes between the rungs, but such a kit is rare and fits
+// only at sizes too large to use. Otherwise yield the rung that fitted, as
+// a size known to work, and scan from the start up to it.
+export function* searchTicks(start, stride, fits) {
+  const first = Math.ceil(start / stride) * stride;
+  if (first > lastTick) return null;
+  const results = new Map(), ladder = sizeLadder(first, stride);
+  let checked = 0, total = ladder.length;
+  function* fitsAt(at) {
+    if (!results.has(at)) {
+      yield { phase: 'fit', checked: checked++, total, edgeMm: at / ticksPerMm };
+      results.set(at, fits(at));
+    }
+    return results.get(at);
+  }
+  let bound = null;
+  for (const at of ladder) {
+    if (yield* fitsAt(at)) { bound = at; break; }
+  }
+  if (bound === null) return null;
+  if (bound === first) return first;
+  for (let at = first; at < bound; at += stride) if (!results.has(at)) total++;
+  total -= ladder.length - checked;
+  yield { phase: 'bound', checked, total, edgeMm: bound / ticksPerMm };
+  return yield* scanTicks(first, stride, fitsAt);
+}
+
 export function* minimumHingeEdgeSearch({ patterns, selections, hingeSettings }) {
   if (!patterns.length) return null;
   const { net, selected, targets, completeTargets } = selectedNet(patterns, selections);
   const creases = selected ? net.creases.filter((c) => selected.has(c.id)) : net.creases;
-  const { minimum } = hingeSizeBounds({ creases }, hingeSettings);
+  const { minimum } = hingeSizeBounds({ creases, targets: completeTargets }, hingeSettings);
   const start = earliestHingeTick(minimum);
-  for (let tick = start; tick <= lastTick; tick++) {
-    const edgeMm = tick / ticksPerMm;
-    yield { phase: 'fit', checked: tick - start, total: lastTick - start + 1, edgeMm };
-    if (tryHingeKit(net, { edgeMm, selected, targets, completeTargets, hingeSettings })) return edgeMm;
-  }
-  return null;
+  if (start > lastTick) return null;
+  const tick = yield* searchTicks(start, strideFor(hingeSettings), (at) =>
+    hingeKitFits(net, { edgeMm: at / ticksPerMm, selected, targets, completeTargets, hingeSettings, scan: true }));
+  return tick === null ? null : tick / ticksPerMm;
 }
 
 export function optimizationSteps(request) {
@@ -69,24 +130,33 @@ export function* hingeDesignSearch(families, hingeSettings) {
   candidates.sort((a, b) => a.panelCount - b.panelCount || a.hingeCount - b.hingeCount || a.order - b.order);
   let checked = excluded;
   const total = combinations.length * (lastTick - firstTick + 1);
+  if (!candidates.length) return null;
   const earliest = Math.min(...candidates.map((c) => c.start));
-  for (let tick = earliest; tick <= lastTick; tick++) {
-    const edgeMm = tick / ticksPerMm;
+  const sprung = strideFor(hingeSettings) > 1;
+  let found;
+  const tick = yield* scanTicks(earliest, strideFor(hingeSettings), function* (at) {
+    const edgeMm = at / ticksPerMm;
     for (const candidate of candidates) {
-      if (tick < candidate.start) continue;
+      if (at < candidate.start) continue;
       yield { phase: 'fit', checked, total, edgeMm };
       checked++;
       const { model, targets } = candidate;
       // A discrete placement search can fail at a larger size where an
       // earlier size worked. Only an actual production success ends the scan.
-      const kit = tryHingeKit(model, { edgeMm, completeTargets: targets, measureSize: true, hingeSettings });
+      const options = { edgeMm, completeTargets: targets, measureSize: true, hingeSettings };
+      // A sprung-cheek kit is built once, at the size the scan settles on.
+      const kit = sprung ? hingeKitFits(model, { ...options, scan: true }) : tryHingeKit(model, options);
       if (kit) {
-        const { panelCount, hingeCount, sizeMm } = kit;
-        return { patterns: targets.map((p) => p.id), edgeMm, panelCount, hingeCount, sizeMm };
+        found = { model, targets, options, kit };
+        return true;
       }
     }
-  }
-  return null;
+    return false;
+  });
+  if (tick === null) return null;
+  const { model, targets, options } = found;
+  const { panelCount, hingeCount, sizeMm } = sprung ? createHingeKit(model, options) : found.kit;
+  return { patterns: targets.map((p) => p.id), edgeMm: options.edgeMm, panelCount, hingeCount, sizeMm };
 }
 
 export function findBestHingeDesign(families, onProgress, hingeSettings) {

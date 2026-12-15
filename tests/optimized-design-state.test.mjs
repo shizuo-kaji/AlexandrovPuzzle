@@ -1,7 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_HINGE_SETTINGS } from '../web/hinge-settings.js';
+import { DEFAULT_HINGE_SETTINGS, STUDIO_HINGE_SETTINGS, normalizeHingeSettings } from '../web/hinge-settings.js';
 import { getPattern } from '../web/geometry.js';
+
+test('fresh app load defaults to the 66 mm 4-shape R-pin design and round-trips through share links', async () => {
+  const stored = new Map();
+  globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) };
+  globalThis.history = { replaceState: (_s, _t, url) => { globalThis.location = new URL(url); } };
+  globalThis.location = new URL('https://example.test/');
+  const fresh = await import('../web/design.js?fresh-studio');
+  assert.equal(fresh.state.model.id, 'C0');
+  assert.deepEqual(fresh.state.patterns.map((p) => p.id), ['C0', 'T1', 'P1m', 'O0m']);
+  assert.equal(fresh.state.edge, 66);
+  assert.equal(fresh.state.edgeMode, 'auto');
+  assert.deepEqual(fresh.state.hingeSettings, STUDIO_HINGE_SETTINGS);
+  const url = fresh.designURL();
+  assert.match(url, /style=rpin/);
+  assert.equal(new URL(url).searchParams.get('coneProfile'), null);
+  globalThis.location = new URL(url);
+  const shared = await import('../web/design.js?fresh-studio-shared');
+  assert.deepEqual(shared.state.patterns.map((p) => p.id), ['C0', 'T1', 'P1m', 'O0m']);
+  assert.deepEqual(shared.state.hingeSettings, STUDIO_HINGE_SETTINGS);
+});
 
 test('each card mirrors its own folds and target, including sheets containing both orientations', async () => {
   globalThis.localStorage = { getItem: () => null, setItem() {} };
@@ -87,6 +107,29 @@ test('a shared assembled view restores its target, keeps fabrication flat, and s
   assert.equal(design.state.kitPose, 'assembled');
   design.setViewMode('fold');
   assert.equal(design.state.kitPose, 'bed');
+});
+
+test('sample links and saved designs preserve the selected friction joint and diametral fit', async () => {
+  const saved = new Map();
+  globalThis.localStorage = { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v) };
+  globalThis.history = { replaceState: (_state, _title, url) => { globalThis.location = new URL(url); } };
+  for (const style of ['cone', 'filament']) {
+    globalThis.location = new URL('https://example.test/?pattern=C0&view=hinge&sample=1&lang=ja');
+    const design = await import('../web/design.js?friction-' + style);
+    const settings = normalizeHingeSettings({ style, boreOffset: 0.10 });
+    design.state.hingeSettings = settings;
+    design.persist();
+    const link = design.designURL();
+    for (const [index, url] of [link, 'https://example.test/'].entries()) {
+      globalThis.location = new URL(url);
+      const reopened = await import('../web/design.js?friction-' + style + '-' + index);
+      assert.deepEqual(reopened.state.hingeSettings, settings);
+      const request = reopened.fabricationRequest(reopened.state.viewSample);
+      assert.equal(request.hingeSettings.style, style);
+      assert.equal(request.hingeSettings.boreOffset, 0.10);
+      assert.equal(request.couponOnly, true);
+    }
+  }
 });
 
 test('applying a search result restores full folds and preserves mixed pattern order in saved and shared designs', async () => {

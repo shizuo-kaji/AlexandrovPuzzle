@@ -15,11 +15,14 @@ for (const spec of [
   ...['hinge', 'magnet', 'snap'].flatMap((method) => [false, true].map((couponOnly) => ({
     format: 'kit', method, couponOnly,
   }))),
+  ...['cone', 'filament'].flatMap((style) => [false, true].map((couponOnly) => ({
+    format: 'kit', method: 'hinge', hingeSettings: { style }, couponOnly,
+  }))),
 ]) {
   test('print preview has the placed vertices and faces of its 3MF: ' +
-    [spec.method || 'solid', spec.couponOnly ? 'sample' : 'model'].join(' '), async () => {
+    [spec.hingeSettings?.style || spec.method || 'solid', spec.couponOnly ? 'sample' : 'model'].join(' '), async () => {
     const request = { ...options, ...spec };
-    if (spec.method === 'hinge') request.hingeSettings = { radialClearance: 0.35, axialGap: 0.40 };
+    if (spec.method === 'hinge') request.hingeSettings ??= { radialClearance: 0.35, axialGap: 0.40 };
     const mesh = await buildPrintPreviewMesh(request);
     if (request.hingeSettings) {
       const standard = await buildPrintPreviewMesh({ ...request, hingeSettings: undefined });
@@ -47,6 +50,23 @@ for (const spec of [
     assert.deepEqual(mesh.dimensions, extents);
   });
 }
+
+test('snap-cone bed and assembled previews keep the locks on their panels for both closures', async () => {
+  const request = { ...options, edgeMm: 34, method: 'hinge', format: 'kit', hingeSettings: { style: 'cone' } };
+  const bed = await buildPrintPreviewMesh(request);
+  assert.equal(bed.groups.length, 16);
+  // Panels named alike in every kit: one code, numbers 1 to 16.
+  const named = bed.groups.map((g) => g.name.match(/^([A-Z]{3})(\d+)$/));
+  assert.ok(named.every(Boolean));
+  assert.equal(new Set(named.map((m) => m[1])).size, 1);
+  assert.deepEqual(named.map((m) => Number(m[2])).sort((a, b) => a - b), bed.groups.map((_, i) => i + 1));
+  const facetIndices = bed.groups.reduce((sum, g) => sum + g.triangles.length, 0);
+  for (const target of patterns) {
+    const folded = await buildPrintPreviewMesh({ ...request, target, assembled: true });
+    assert.deepEqual(folded.groups.map((g) => g.name), ['panels-hinged']);
+    assert.equal(folded.groups[0].triangles.length, facetIndices, 'Including fittings unused by this target');
+  }
+});
 
 test('assembled hinged CTQ keeps every printed facet and folds about the raised pin plane', async () => {
   const ids = ['C0', 'T0m', 'Q0m'];

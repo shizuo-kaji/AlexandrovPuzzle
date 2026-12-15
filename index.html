@@ -73,7 +73,7 @@
                 <select id="viewport-mode">
                   <option value="fold" data-i="foldPreview">折りシミュレーション</option>
                   <option value="solid" data-i="solidPreview">完成模型（印刷用）</option>
-                  <option value="hinge" data-i="hinge">一体印刷ヒンジ</option>
+                  <option value="hinge" data-i="hinge">軸ヒンジ</option>
                   <option value="tape" data-i="tape">テープヒンジ</option>
                   <option value="magnet" data-i="magnet">磁石ブリッジ</option>
                   <option value="snap" data-i="snap">スナップリンク</option>
@@ -147,8 +147,11 @@
             </button>
           </div>
           <div id="advanced-panel" role="tabpanel" aria-labelledby="advanced-tab" hidden>
-            <h3 data-i="hinge">一体印刷ヒンジ</h3>
-            <p class="advanced-hint" data-i="hingeTuningHint">変更は本体と試験片の両方に反映されます。</p>
+            <div class="hinge-field hinge-style-field">
+              <label for="hinge-style" data-i="hingeStyle">軸ヒンジの方式</label>
+              <select id="hinge-style" aria-describedby="hinge-style-hint"></select>
+              <p id="hinge-style-hint"></p>
+            </div>
             <div class="hinge-fields" id="hinge-fields"></div>
             <p id="hinge-validation" class="hinge-validation" role="status" hidden></p>
             <div class="advanced-actions">
@@ -195,7 +198,7 @@
     <dialog id="search-dialog" aria-labelledby="search-title">
       <div>
         <div class="dialog-heading">
-          <h2 id="search-title" data-i="searchTitle">一体印刷モデルを探す</h2>
+          <h2 id="search-title" data-i="searchTitle">軸ヒンジのモデルを探す</h2>
           <button class="icon-btn" data-close data-tip="close"><i data-icon="close"></i></button>
         </div>
         <p class="hint" data-i="searchHint"></p>
@@ -204,7 +207,7 @@
           <div class="shape-options">
             <label><input type="checkbox" value="C" checked><span data-i="C">立方体</span></label>
             <label><input type="checkbox" value="T" checked><span data-i="T">四面体</span></label>
-            <label><input type="checkbox" value="Q" checked><span data-i="Q">二重四角形</span></label>
+            <label><input type="checkbox" value="Q"><span data-i="Q">二重四角形</span></label>
             <label><input type="checkbox" value="P" checked><span data-i="P">五面体</span></label>
             <label><input type="checkbox" value="O" checked><span data-i="O">八面体</span></label>
           </div>
@@ -228,6 +231,7 @@
       </div>
     </dialog>
     <dialog id="export-dialog" aria-labelledby="export-title"><div id="export-content"></div></dialog>
+    <dialog id="reprint-dialog" aria-labelledby="reprint-title"><div id="reprint-content"></div></dialog>
     <dialog id="share-dialog" aria-labelledby="share-title"><div id="share-content"></div></dialog>
     <div class="toast" id="notice" role="status" aria-live="polite"></div>
     <noscript

@@ -27,8 +27,8 @@ async function bedMeshes(request, design) {
   }
   if (request.format !== 'kit') throw new RangeError('A print preview requires a kit or a solid.');
   const { buildKitParts } = await import('./kits.js');
-  const { parts } = await buildKitParts(request.method, design.net, design.options, request.couponOnly);
-  return placedMeshes(parts);
+  const { parts, panelCounts, panelSplits } = await buildKitParts(request.method, design.net, design.options, request.couponOnly);
+  return placedMeshes(parts, panelCounts, panelSplits);
 }
 
 // Both placements use the production facets. Pack positions and normals into

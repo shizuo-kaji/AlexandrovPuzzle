@@ -68,7 +68,11 @@ function separated(a, b) {
 
 export function placeFoldedHinges(joints, targets, mm, halfWidth, profile, axisZ) {
   const radius = Math.hypot(halfWidth, axisZ);
-  const charts = targets.map((q) => foldedChart(q, mm, 1));
+  // An edited net can have no complete target. Its fully extended bearings
+  // must still fit beside one another in the supplied print orientation.
+  const endpoints = targets.length ? targets : [null];
+  const charts = endpoints.map((q) => q ? foldedChart(q, mm, 1) : () => (p, z = 0) => [...p, z]);
+  const flatEnd = (q) => !q || q.id.startsWith('Q');
   function footprint(joint, station, map, sleeveMap, flat) {
     const half = joint.hingeEnd;
     const center = add(joint.a, scale(joint.direction, station));
@@ -78,28 +82,79 @@ export function placeFoldedHinges(joints, targets, mm, halfWidth, profile, axisZ
     const bounds = solidFootprint(a, b, half, radius);
     const part = (frame, owner, lo, hi) => knuckleEnvelope(frame, joint, center, owner, lo, hi, profile, axisZ);
     let parts;
-    bounds.parts = () => parts ??= [
+    bounds.parts = () => parts ??= profile.continuous ? [
+      part(map, joint.first, -half, half), part(sleeveMap, joint.second, -half, half),
+    ] : [
       part(map, joint.first, -half, -joint.pinEnd),
       part(sleeveMap, joint.second, -joint.pinEnd, joint.pinEnd),
       part(map, joint.first, joint.pinEnd, half),
     ];
     return bounds;
   }
+  // After finding a staggered layout, keep each occupied interval and extend
+  // its ends independently. A collision on one side need not cost contact on
+  // the other. Reuse the other joints' bounds at all 21 sampled poses.
+  function extendBearings() {
+    if (!profile.continuous || joints.every((j) => j.hi - j.lo < 0.05)) return;
+    const poses = [];
+    for (const [i, target] of endpoints.entries()) {
+      poses.push({ chart: charts[i], flat: flatEnd(target) });
+      if (!target) continue;
+      for (let step = 0; step < 20; step++) poses.push({ chart: foldedChart(target, mm, step / 20), flat: false });
+    }
+    const frames = joints.map((j) => poses.map(({ chart }) => [chart(j.first), chart(j.second)]));
+    const at = (index, pose, joint) => footprint(joint, joint.station, ...frames[index][pose], poses[pose].flat);
+    const occupied = joints.map((j, i) => poses.map((_, k) => at(i, k, j)));
+    for (const [index, joint] of joints.entries()) {
+      const left = joint.lo - joint.hingeEnd, right = joint.hi + joint.hingeEnd;
+      let lo = joint.station - joint.hingeEnd, hi = joint.station + joint.hingeEnd;
+      function accept(a, b) {
+        const enlarged = { ...joint, station: (a + b) / 2, hingeEnd: (b - a) / 2 };
+        const bounds = [];
+        for (let k = 0; k < poses.length; k++) {
+          const box = at(index, k, enlarged);
+          if (occupied.some((other, j) => j !== index && !separated(other[k], box))) return false;
+          bounds.push(box);
+        }
+        joint.station = enlarged.station;
+        joint.hingeEnd = enlarged.hingeEnd;
+        occupied[index] = bounds;
+        lo = a;
+        hi = b;
+        return true;
+      }
+      if (right - left - (hi - lo) < 0.05 || accept(left, right)) continue;
+      for (const before of [true, false]) {
+        const limit = before ? lo - left : right - hi;
+        if (limit < 0.05) continue;
+        const a = lo, b = hi;
+        const extend = (d) => before ? accept(a - d, b) : accept(a, b + d);
+        if (extend(limit)) continue;
+        let pass = 0, fail = limit;
+        while (fail - pass > 0.25) {
+          const mid = (pass + fail) / 2;
+          if (extend(mid)) pass = mid;
+          else fail = mid;
+        }
+      }
+    }
+  }
   const slots = joints.map((joint, index) => {
     const project = charts.map((chart) => [chart(joint.first), chart(joint.second)]);
     const fractions = [0.5, 0.25, 0.75, 0, 1, 0.125, 0.875, 0.375, 0.625];
-    return fractions.map((t) => {
+    return (Math.abs(joint.hi - joint.lo) < 1e-8 ? [0.5] : fractions).map((t) => {
       const station = joint.lo + t * (joint.hi - joint.lo);
+      if (profile.stationFits && !profile.stationFits(joint, station)) return null;
       const folded = project.map(([map, sleeveMap], i) =>
-        footprint(joint, station, map, sleeveMap, targets[i].id.startsWith('Q')),
+        footprint(joint, station, map, sleeveMap, flatEnd(endpoints[i])),
       );
       return { index, joint, station, folded, conflicts: new Set() };
-    });
+    }).filter(Boolean);
   });
   // Two hinges facing one another in a doubled sheet can rule out a size
   // before any of the more costly 3D knuckle envelopes are needed.
-  for (const [k, target] of targets.entries()) {
-    if (!target.id.startsWith('Q')) continue;
+  for (const [k, target] of endpoints.entries()) {
+    if (!flatEnd(target)) continue;
     for (const [i, options] of slots.entries()) {
       for (const others of slots.slice(i + 1)) {
         if (!options.some((a) => others.some((b) => separated(a.folded[k], b.folded[k])))) return false;
@@ -174,6 +229,7 @@ export function placeFoldedHinges(joints, targets, mm, halfWidth, profile, axisZ
   while (place([...viable])) {
     if (clearsMotion()) {
       for (const option of chosen) option.joint.station = option.station;
+      extendBearings();
       return true;
     }
   }
